@@ -19,6 +19,10 @@ class StatusItemController: NSObject {
     private var dragBeginMonitor: Any?
     private var dragEndMonitor: Any?
     private var appearanceObserver: NSKeyValueObservation?
+    private var resignActiveObserver: NSObjectProtocol?
+    /// True from `popoverWillClose` to `popoverDidClose` — the close
+    /// animation, during which `popover.isShown` still reads true.
+    private var popoverClosing = false
 
     init(store: ShortcutStore) {
         self.store = store
@@ -49,6 +53,33 @@ class StatusItemController: NSObject {
             \.appearanceMode, options: [.new]
         ) { [weak self] _, _ in
             DispatchQueue.main.async { self?.applyAppearance() }
+        }
+
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closePopoverAfterDeactivation() }
+        }
+    }
+
+    /// Backstop for the transient popover. NSPopover normally asks to close
+    /// as soon as Monarch loses focus, but after files are dropped on the
+    /// menu bar icon while it's open, AppKit sometimes stops asking: on
+    /// 2026-12-12 a log showed Monarch resigning active with no
+    /// `popoverShouldClose` call in about half the tries, leaving the
+    /// popover and its peeks stuck on screen until the icon was clicked.
+    ///
+    /// Runs one turn later so AppKit's own close, when it works, has already
+    /// started — `popoverClosing` then skips this. `performClose` goes
+    /// through `popoverShouldClose`, so the mid-drag and pointer-over-a-peek
+    /// guards apply exactly as they do to AppKit's close.
+    private func closePopoverAfterDeactivation() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.popover.isShown, !self.popoverClosing,
+                  !NSApp.isActive else { return }
+            self.popover.performClose(nil)
         }
     }
 
@@ -173,6 +204,7 @@ class StatusItemController: NSObject {
         cancelHoverOpen()
         applyAppearance()
         popover.contentSize = savedPopoverSize
+        popoverClosing = false
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         schedulePopoverPostOpenWork()
     }
@@ -610,6 +642,7 @@ extension StatusItemController: NSPopoverDelegate {
     }
 
     func popoverWillClose(_ notification: Notification) {
+        popoverClosing = true
         cancelHoverOpen()
         popoverPostOpenTask?.cancel()
         popoverPostOpenTask = nil
@@ -625,6 +658,10 @@ extension StatusItemController: NSPopoverDelegate {
               sz.width > 100, sz.height > 100 else { return }
         UserDefaults.standard.set(Double(sz.width),  forKey: UDKey.popoverWidth)
         UserDefaults.standard.set(Double(sz.height), forKey: UDKey.popoverHeight)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popoverClosing = false
     }
 }
 
