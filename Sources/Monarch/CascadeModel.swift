@@ -28,6 +28,15 @@ final class CascadeModel: ObservableObject {
     /// scroll the focused row into view — mouse hover updates `focus` too but
     /// must never trigger an auto-scroll.
     @Published private(set) var keyboardFocusVersion: Int = 0
+    /// Where the pointer was when the keyboard last acted, while it hasn't
+    /// moved since. Hovers that arrive with the pointer still here are
+    /// ignored: an arrow key changes focus, which recreates the rows it left
+    /// and landed on (the identity churn), and a recreated row under a
+    /// resting pointer fires a synthetic hover (`syncHoverIfInside`) that
+    /// would otherwise take the highlight straight back — every arrow key
+    /// looked dead whenever the mouse rested on the list (present since
+    /// ed6dd6b, 1.4; found 2026-12-12). Real movement clears it.
+    private var pointerParkedAt: NSPoint?
     /// `pathIndices[L]` is the row at level L that currently has a child peek open
     /// at level L+1. Used for "on-path" highlighting and for restoring focus when
     /// backing out.
@@ -309,6 +318,9 @@ final class CascadeModel: ObservableObject {
 
     @discardableResult
     func handleKeyIntent(_ intent: KeyIntent) -> KeyIntentResult {
+        // Every key, not just the arrows: ← and Esc move focus through
+        // closeDeeperThan, not setKeyboardFocus.
+        pointerParkedAt = NSEvent.mouseLocation
         switch intent {
         case .moveUp:
             keyUp()
@@ -741,6 +753,12 @@ final class CascadeModel: ObservableObject {
         guard levels.indices.contains(level),
               levels[level].items.indices.contains(index) else { return }
 
+        // The keyboard has focus until the pointer actually moves.
+        if let parked = pointerParkedAt {
+            if NSEvent.mouseLocation == parked { return }
+            pointerParkedAt = nil
+        }
+
         pendingClose?.cancel(); pendingClose = nil
         let item = levels[level].items[index]
         let target = PendingHoverTarget(level: level, index: index, url: item.url)
@@ -843,6 +861,9 @@ final class CascadeModel: ObservableObject {
     private func setKeyboardFocus(_ f: Focus) {
         focus = f
         keyboardFocusVersion &+= 1
+        // Also reached by typing in the level-0 filter field, which edits
+        // text directly instead of sending key intents.
+        pointerParkedAt = NSEvent.mouseLocation
     }
 
     /// Does the peek at `level + 1` belong to the row at `index`?
@@ -1237,6 +1258,7 @@ final class CascadeModel: ObservableObject {
     func closeAll() {
         cancelPendingOpen()
         pendingClose?.cancel(); pendingClose = nil
+        pointerParkedAt = nil
         closePeeks(atLevelsGreaterThan: 0)
         focus = Focus(level: 0, index: -1)
     }
