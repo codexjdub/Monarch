@@ -510,6 +510,13 @@ class StatusItemController: NSObject {
         guard let event = NSApp.currentEvent,
               let button = statusItem.button else { return }
         let menu = NSMenu()
+        // Which build is running — otherwise only visible via Finder's Get
+        // Info on the bundle. No action, so the menu shows it greyed out.
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        menu.addItem(withTitle: "Monarch \(version) (\(build))", action: nil, keyEquivalent: "")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Monarch", action: #selector(quitApp), keyEquivalent: "q")
             .target = self
         NSMenu.popUpContextMenu(menu, with: event, for: button)
