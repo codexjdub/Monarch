@@ -262,8 +262,12 @@ class StatusItemController: NSObject {
         }
     }
 
+    private var popoverWindow: NSWindow? {
+        popover.contentViewController?.view.window
+    }
+
     private var isPopoverTextFieldActive: Bool {
-        popover.contentViewController?.view.window?.firstResponder is NSTextView
+        popoverWindow?.firstResponder is NSTextView
     }
 
     private func keyIntent(for event: NSEvent,
@@ -272,6 +276,10 @@ class StatusItemController: NSObject {
         if event.keyCode == 3,
            event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command {
             return .showSearch
+        }
+
+        if let intent = rowShortcutIntent(for: event, popoverTextFieldActive: popoverTextFieldActive) {
+            return intent
         }
 
         // Let system/app shortcuts that use these modifiers pass through.
@@ -311,10 +319,55 @@ class StatusItemController: NSObject {
             if popoverTextFieldActive, activeLevel == 0 { return nil }
             return .deleteSearchBackward
         default:
-            guard activeSearchVisible,
-                  let text = printableText(from: event) else { return nil }
-            if popoverTextFieldActive, activeLevel == 0 { return nil }
+            guard let text = printableText(from: event) else { return nil }
+            if activeSearchVisible {
+                if popoverTextFieldActive, activeLevel == 0 { return nil }
+                return .insertSearchText(text)
+            }
+            // No filter open: typing starts one (the model opens it). Only
+            // for keystrokes aimed at the popover — this monitor sees every
+            // key event in the app, and typing into Preferences or the Quick
+            // Look panel must stay there.
+            guard event.window === popoverWindow else { return nil }
             return .insertSearchText(text)
+        }
+    }
+
+    /// Finder's keys on the highlighted row: ⌘C copy, ⌥⌘C copy path,
+    /// ⌘↩ show in Finder, ⌘I Get Info, ⌘⌫ move to Trash. The row's context
+    /// menu lists the same keys, so these must keep working wherever it does.
+    private func rowShortcutIntent(for event: NSEvent,
+                                   popoverTextFieldActive: Bool) -> CascadeModel.KeyIntent? {
+        // Keystrokes aimed at the popover only. This monitor sees every key
+        // event in the app, and ⌘C or ⌘⌫ typed into a Preferences field
+        // must edit that field, not copy or trash the highlighted row.
+        guard event.window === popoverWindow else { return nil }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        let level = model.focus.level
+        // ⌘C and ⌘⌫ are text-editing keys too. While the header's filter
+        // field is being edited they belong to it: copy the selected text,
+        // delete to the start of the line.
+        let editingRootFilter = popoverTextFieldActive && level == 0
+
+        switch event.keyCode {
+        case 8 where modifiers == .command:                     // C
+            return editingRootFilter ? nil : .copyFocused
+        case 8 where modifiers == [.command, .option]:
+            return editingRootFilter ? nil : .copyFocusedPaths
+        case 36 where modifiers == .command, 76 where modifiers == .command:   // Return, Enter
+            return .revealFocused
+        case 34 where modifiers == .command:                    // I
+            return .getInfoFocused
+        case 51 where modifiers == .command:                    // Delete
+            if editingRootFilter { return nil }
+            // A peek's filter is typed through this monitor rather than a
+            // text field, so ⌘⌫ there gets the same "delete it all" a text
+            // field gives it. Someone clearing a filter out of habit must
+            // never send the highlighted file to the Trash instead.
+            if model.searchVisible[level] == true { return .clearSearchText }
+            return .trashFocused
+        default:
+            return nil
         }
     }
 
@@ -331,8 +384,13 @@ class StatusItemController: NSObject {
     }
 
     private func printableText(from event: NSEvent) -> String? {
+        // AppKit reports function keys — F1–F19, Home, End, Page Up/Down,
+        // forward delete — as characters in U+F700–U+F8FF. They aren't text:
+        // without this, Page Down would start a filter for a private-use glyph.
         guard let chars = event.characters, !chars.isEmpty,
-              chars.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 })
+              chars.unicodeScalars.allSatisfy({
+                  $0.value >= 32 && $0.value != 127 && !(0xF700...0xF8FF).contains($0.value)
+              })
         else { return nil }
         return chars
     }
@@ -459,11 +517,21 @@ class StatusItemController: NSObject {
             sortMenu.addItem(item)
         }
         sortMenu.addItem(.separator())
-        let descending = UserDefaults.standard.object(forKey: UDKey.sortDescending) as? Bool ?? isDescendingByDefault(for: currentSort)
-        let reverseItem = NSMenuItem(title: "Reverse Order", action: #selector(toggleSortDirection), keyEquivalent: "")
-        reverseItem.target = self
-        reverseItem.state = descending ? .on : .off
-        sortMenu.addItem(reverseItem)
+        // Direction as two named, checkmarked choices — the same shape as a
+        // peek's sort menu. A "Reverse Order" checkbox read as checked by
+        // default for date sorts, whose normal direction is newest first.
+        let order = FileSortOrder(rawValue: currentSort) ?? .name
+        let descending = UserDefaults.standard.object(forKey: UDKey.sortDescending) as? Bool
+            ?? order.defaultDescending
+        for direction in [order.defaultDescending, !order.defaultDescending] {
+            let item = NSMenuItem(title: order.directionLabel(descending: direction),
+                                  action: #selector(setSortDirection(_:)),
+                                  keyEquivalent: "")
+            item.target = self
+            item.representedObject = direction
+            item.state = descending == direction ? .on : .off
+            sortMenu.addItem(item)
+        }
         sortByItem.submenu = sortMenu
         menu.addItem(sortByItem)
 
@@ -518,16 +586,10 @@ class StatusItemController: NSObject {
         model.reloadAll()
     }
 
-    @objc private func toggleSortDirection() {
-        let currentSort = UserDefaults.standard.string(forKey: UDKey.sortOrder) ?? FileSortOrder.name.rawValue
-        let current = UserDefaults.standard.object(forKey: UDKey.sortDescending) as? Bool ?? isDescendingByDefault(for: currentSort)
-        UserDefaults.standard.set(!current, forKey: UDKey.sortDescending)
+    @objc private func setSortDirection(_ sender: NSMenuItem) {
+        guard let descending = sender.representedObject as? Bool else { return }
+        UserDefaults.standard.set(descending, forKey: UDKey.sortDescending)
         model.reloadAll()
-    }
-
-    /// Date-based sorts default to descending (newest first); all others default to ascending.
-    private func isDescendingByDefault(for sortRaw: String) -> Bool {
-        sortRaw == FileSortOrder.dateModified.rawValue || sortRaw == FileSortOrder.dateCreated.rawValue
     }
 
     @objc private func quitApp() {
@@ -554,6 +616,10 @@ extension StatusItemController: NSPopoverDelegate {
         removeKeyMonitor()
         removeDragMonitor()
         model.closeAll()
+        // Each open starts unfiltered. Now that any keystroke starts a
+        // filter, a leftover one would greet the next open with a partial
+        // list and no hint why.
+        model.hideSearch(forLevel: 0)
         guard let window = popover.contentViewController?.view.window,
               let sz = window.contentView?.frame.size,
               sz.width > 100, sz.height > 100 else { return }

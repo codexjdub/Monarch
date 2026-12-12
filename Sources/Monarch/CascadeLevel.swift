@@ -16,6 +16,24 @@ enum FileSortOrder: String, CaseIterable {
         case .fileType:     return "File Type"
         }
     }
+
+    /// Direction a newly chosen order starts in: newest first for dates,
+    /// A to Z for everything else.
+    var defaultDescending: Bool {
+        self == .dateModified || self == .dateCreated
+    }
+
+    /// Menu labels for the two directions, in the order's own terms —
+    /// "Newest First" says what a date sort does; "Descending" makes you work
+    /// it out.
+    func directionLabel(descending: Bool) -> String {
+        switch self {
+        case .name, .fileType:
+            return descending ? "Z to A" : "A to Z"
+        case .dateModified, .dateCreated:
+            return descending ? "Newest First" : "Oldest First"
+        }
+    }
 }
 
 // MARK: - CascadeModel nested data types
@@ -57,8 +75,8 @@ extension CascadeModel {
         var totalSize: Int64
         /// Modification date of the folder represented by this level.
         var sourceModifiedAt: Date?
-        /// True when the folder could not be read (e.g. permission denied).
-        var readError: Bool
+        /// Why the folder could not be read, or nil when it was.
+        var readFailure: ReadFailure?
         /// Name of the volume hosting this level when that volume is no longer
         /// mounted (e.g. external drive ejected). Used to show a friendlier
         /// empty-state message than the generic "Can't read folder".
@@ -71,14 +89,14 @@ extension CascadeModel {
              content: Content,
              totalSize: Int64 = 0,
              sourceModifiedAt: Date? = nil,
-             readError: Bool = false,
+             readFailure: ReadFailure? = nil,
              unmountedVolumeName: String? = nil,
              isLoading: Bool = false) {
             self.source = source
             self.content = content
             self.totalSize = totalSize
             self.sourceModifiedAt = sourceModifiedAt
-            self.readError = readError
+            self.readFailure = readFailure
             self.unmountedVolumeName = unmountedVolumeName
             self.isLoading = isLoading
         }
@@ -103,7 +121,7 @@ extension CascadeModel {
                                   _ newSections: [Section],
                                   totalSize: Int64? = nil,
                                   sourceModifiedAt: Date?? = nil,
-                                  readError: Bool = false,
+                                  readFailure: ReadFailure? = nil,
                                   unmountedVolumeName: String? = nil) {
             if case .folder = content {
                 content = .folder(items: newItems, sections: newSections, rowFrames: [:])
@@ -112,9 +130,23 @@ extension CascadeModel {
             if let sourceModifiedAtUpdate = sourceModifiedAt {
                 self.sourceModifiedAt = sourceModifiedAtUpdate
             }
-            self.readError = readError
+            self.readFailure = readFailure
             self.unmountedVolumeName = unmountedVolumeName
             self.isLoading = false
+        }
+        /// Upgrades the items at `urls` to text previews in place — how the
+        /// level-0 content sniff lands. Unlike `setContents` this keeps the
+        /// row frames: the rows are still the same rows, and nothing would
+        /// re-report the frames of a row whose identity didn't change.
+        mutating func upgradeToTextPreview(_ urls: Set<URL>) {
+            guard case .folder(var items, let secs, let frames) = content else { return }
+            var changed = false
+            for i in items.indices
+            where items[i].previewKind == nil && items[i].needsContentSniff && urls.contains(items[i].url) {
+                items[i].previewKind = .text
+                changed = true
+            }
+            if changed { content = .folder(items: items, sections: secs, rowFrames: frames) }
         }
         /// For .folder levels, record a row's screen frame.
         mutating func setRowFrame(_ index: Int, _ frame: NSRect) {
@@ -134,8 +166,34 @@ extension CascadeModel {
         let sections: [Section]
         let totalSize: Int64
         let sourceModifiedAt: Date?
-        var readError: Bool = false
+        var readFailure: ReadFailure? = nil
         var unmountedVolumeName: String? = nil
+    }
+
+    /// Why a folder couldn't be listed. The first two are told apart because
+    /// they have different remedies, and a bare "Can't read folder" offered
+    /// neither.
+    enum ReadFailure: Equatable {
+        /// EPERM: macOS privacy protection (TCC) is withholding the folder —
+        /// `~/Library/Mail`, or Desktop/Documents/Downloads after the user
+        /// declined Monarch's access prompt. Fixed in System Settings.
+        case blockedByPrivacy
+        /// EACCES: ordinary file permissions. Fixed with Get Info, not by
+        /// anything in System Settings.
+        case noPermission
+        case other
+
+        /// `contentsOfDirectory` wraps the POSIX error as the underlying error
+        /// of a Cocoa one (257 "no permission" for both EPERM and EACCES), so
+        /// the cause has to be read from the underlying error.
+        init(_ error: Error) {
+            let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+            switch (underlying?.domain, underlying?.code) {
+            case (NSPOSIXErrorDomain, Int(EPERM)):  self = .blockedByPrivacy
+            case (NSPOSIXErrorDomain, Int(EACCES)): self = .noPermission
+            default:                                self = .other
+            }
+        }
     }
 
     // MARK: - Folder loading
@@ -159,7 +217,7 @@ extension CascadeModel {
         } catch {
             return FolderContents(items: [], sections: [], totalSize: 0,
                                   sourceModifiedAt: sourceModifiedAt,
-                                  readError: true,
+                                  readFailure: ReadFailure(error),
                                   unmountedVolumeName: folder.unmountedVolumeName)
         }
         let displayableContents = contents.filter { $0.lastPathComponent != ".DS_Store" }

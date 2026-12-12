@@ -61,8 +61,7 @@ extension UserDefaults {
         let dict = dictionary(forKey: UDKey.perFolderDescending) as? [String: Bool] ?? [:]
         if let val = dict[url.path] { return val }
         let order = sortOrder(for: url)
-        return (object(forKey: UDKey.sortDescending) as? Bool)
-            ?? (order == .dateModified || order == .dateCreated)
+        return (object(forKey: UDKey.sortDescending) as? Bool) ?? order.defaultDescending
     }
 
     /// Persist sort order + direction for a specific folder.
@@ -142,6 +141,30 @@ extension NSImage {
         img.unlockFocus()
         return img
     }
+}
+
+// MARK: - Day formatting
+
+/// "Today", "Yesterday", or a medium date — the one rule row subtitles and
+/// the peek footer share, so the two can't drift apart again (they were two
+/// copies of the same formatter).
+enum DayFormatter {
+    /// - Parameter midSentence: lowercases the relative words for use inside
+    ///   a phrase ("Modified today"); dates are unaffected.
+    static func string(for date: Date, midSentence: Bool = false) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return midSentence ? "today" : "Today" }
+        if calendar.isDateInYesterday(date) { return midSentence ? "yesterday" : "Yesterday" }
+        return mediumDate.string(from: date)
+    }
+
+    private static let mediumDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        formatter.doesRelativeDateFormatting = false
+        return formatter
+    }()
 }
 
 // MARK: - Appearance mode

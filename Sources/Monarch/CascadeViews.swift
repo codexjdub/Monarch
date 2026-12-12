@@ -3,8 +3,9 @@ import AppKit
 
 // MARK: - Level List View
 //
-// Renders one level's contents: a small header + a scrollable list of rows.
-// Used both inside the main popover (level 0) and inside each peek window.
+// Renders one peek's contents: a breadcrumb header + a scrollable list of
+// rows. Peeks only — level 0 is CascadeRootView, which composes its own
+// header around LevelListBody.
 
 struct LevelListView: View {
     let level: Int
@@ -24,55 +25,116 @@ struct LevelListView: View {
         .background(WindowMouseTracker(level: level, model: model))
     }
 
-    @ViewBuilder private var header: some View {
-        if level == 0 {
-            HStack {
-                Text("Monarch").font(.headline)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        } else {
-            HStack(spacing: 0) {
-                BreadcrumbView(model: model, currentLevel: level)
-                SortMenuButton(level: level, model: model)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+    private var header: some View {
+        HStack(spacing: 0) {
+            BreadcrumbView(model: model, currentLevel: level)
+            SortMenuButton(level: level, model: model)
         }
-    }
-
-    private func emptyMessage(for state: CascadeModel.Level) -> String {
-        if let volumeName = state.unmountedVolumeName {
-            return "\"\(volumeName)\" is not mounted"
-        }
-        if state.readError { return "Can't read folder" }
-        if state.isLoading { return "Loading…" }
-        if level == 0 {
-            return model.isInitialShortcutLoadPending ? "Loading shortcuts…" : "No folders yet"
-        }
-        return "Empty folder"
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     @ViewBuilder private var listBody: some View {
         if let state {
             if state.items.isEmpty {
-                Spacer()
-                Text(emptyMessage(for: state))
-                    .foregroundStyle(.secondary)
-                    .font(.system(size: 13))
-                if level == 0 && !state.readError && !state.isLoading
-                    && !model.isInitialShortcutLoadPending {
-                    Text("Click ··· to add a folder")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+                FolderEmptyStateView(state: state)
             } else {
                 // Reuse LevelListBody's section-aware rendering for peek lists.
                 LevelListBody(level: level, model: model)
             }
         }
+    }
+}
+
+// MARK: - Folder empty state
+//
+// Why a peek has no rows. The one place these messages live.
+
+private struct FolderEmptyStateView: View {
+    let state: CascadeModel.Level
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Spacer()
+            Text(message)
+                .foregroundStyle(.secondary)
+                .font(.system(size: 13))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+            if let pane = privacyPane {
+                // Opening System Settings deactivates Monarch, and the
+                // transient popover closes the cascade on its own.
+                Button("Open Privacy Settings") { NSWorkspace.shared.open(pane) }
+                    .controlSize(.small)
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var message: String {
+        if let volumeName = state.unmountedVolumeName {
+            return "\"\(volumeName)\" is not mounted"
+        }
+        switch state.readFailure {
+        case .blockedByPrivacy: return "macOS is blocking Monarch from this folder"
+        case .noPermission:     return "You don't have permission to see inside this folder"
+        case .other:            return "Can't read folder"
+        case nil:               break
+        }
+        if state.isLoading { return "Loading…" }
+        return "Empty folder"
+    }
+
+    /// Where to grant access, for a folder macOS privacy protection withholds.
+    /// Desktop, Documents, Downloads, iCloud Drive and other volumes are
+    /// granted folder by folder under Files and Folders; everything else it
+    /// guards (Mail, Safari, Messages…) needs Full Disk Access. Pointing at
+    /// the narrower grant when it suffices avoids asking for access to
+    /// everything.
+    private var privacyPane: URL? {
+        guard state.unmountedVolumeName == nil,
+              state.readFailure == .blockedByPrivacy,
+              let folder = state.source?.standardizedFileURL.path else { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let perFolderRoots = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents"]
+            .map { "\(home)/\($0)" } + ["/Volumes"]
+        let perFolder = perFolderRoots.contains { folder == $0 || folder.hasPrefix($0 + "/") }
+        let anchor = perFolder ? "Privacy_FilesAndFolders" : "Privacy_AllFiles"
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")
+    }
+}
+
+// MARK: - Hover cursor
+
+/// Shows `cursor` while the pointer is over the view.
+///
+/// Pops on disappear as well as on exit. A view can leave the hierarchy under
+/// a still pointer — a peek closing beneath its breadcrumb — without SwiftUI
+/// sending a final `onHover(false)`, and a push without its pop leaves that
+/// cursor stuck until something else resets it.
+private struct HoverCursor: ViewModifier {
+    let cursor: NSCursor
+    @State private var pushed = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                if inside, !pushed {
+                    cursor.push(); pushed = true
+                } else if !inside, pushed {
+                    NSCursor.pop(); pushed = false
+                }
+            }
+            .onDisappear {
+                if pushed { NSCursor.pop(); pushed = false }
+            }
+    }
+}
+
+private extension View {
+    func hoverCursor(_ cursor: NSCursor) -> some View {
+        modifier(HoverCursor(cursor: cursor))
     }
 }
 
@@ -141,9 +203,7 @@ struct BreadcrumbView: View {
                     .lineLimit(1)
             }
             .buttonStyle(.plain)
-            .onHover { inside in
-                if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-            }
+            .hoverCursor(.pointingHand)
         }
     }
 }
@@ -169,19 +229,22 @@ struct CascadeRootView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top bar with settings button (replaces LevelListView's header for level 0)
-            HStack {
+            // Top bar: the filter field sits where the app's name used to.
+            // The name told you which app you'd just clicked; the field is
+            // what that row is for now, and it's where typing goes.
+            HStack(spacing: 8) {
                 if let img = Self.headerIcon {
                     Image(nsImage: img)
                         .resizable()
                         .frame(width: 20, height: 20)
                 }
-                Text("Monarch").font(.headline)
-                Spacer()
+                RootSearchField(model: model)
                 Button(action: onSettingsTapped) {
                     Image(systemName: "ellipsis.circle").font(.system(size: 15))
                 }
                 .buttonStyle(.plain)
+                .help("Add shortcuts, preferences and more")
+                .accessibilityLabel("More")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -200,6 +263,91 @@ struct CascadeRootView: View {
     }
 }
 
+// MARK: - Root search field
+//
+// Level 0's filter, in the popover header. Until a search starts it is a
+// "Type to filter" hint: typing anywhere in the popover starts one (see
+// StatusItemController.keyIntent), and so does clicking the hint. Peeks keep
+// their own filter row in LevelListBody — they can never become key, so
+// their filter is typed through the key monitor instead of a text field.
+
+private struct RootSearchField: View {
+    @ObservedObject var model: CascadeModel
+    @FocusState private var focused: Bool
+
+    private var searching: Bool { model.searchVisible[0] == true }
+
+    var body: some View {
+        Group {
+            if searching {
+                HStack(spacing: 6) {
+                    magnifier
+                    TextField("Type to filter", text: Binding(
+                        get: { model.filterText[0] ?? "" },
+                        set: { model.setFilter($0, forLevel: 0, deferFocus: true) }
+                    ))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .focused($focused)
+                    Button { model.hideSearch(forLevel: 0) } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                            .font(.system(size: 13))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear filter")
+                    .accessibilityLabel("Clear filter")
+                }
+            } else {
+                // A button, not a tap gesture on the row: a gesture on an
+                // ancestor of the text field can steal the clicks that place
+                // its caret.
+                Button { model.showSearch(forLevel: 0) } label: {
+                    HStack(spacing: 6) {
+                        magnifier
+                        Text("Type to filter")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.tertiary)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: model.focusSearchLevel) { val in
+            guard val == 0 else { return }
+            model.focusSearchLevel = nil
+            let caretToEnd = model.takeSearchCaretToEnd()
+            DispatchQueue.main.async {
+                focused = true
+                if caretToEnd { Self.placeCaretAtEnd() }
+            }
+        }
+    }
+
+    private var magnifier: some View {
+        Image(systemName: "magnifyingglass")
+            .font(.system(size: 12))
+            .foregroundStyle(.tertiary)
+    }
+
+    /// AppKit selects a text field's whole contents when it becomes first
+    /// responder. That's right for ⌘F — retype to replace the last query —
+    /// and wrong for type-to-filter, where the next keystroke would replace
+    /// the character that opened the search. Retries for a few run-loop
+    /// turns because the field editor only exists once SwiftUI has applied
+    /// the focus change.
+    private static func placeCaretAtEnd(attempt: Int = 0) {
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        } else if attempt < 5 {
+            DispatchQueue.main.async { placeCaretAtEnd(attempt: attempt + 1) }
+        }
+    }
+}
+
 // MARK: - Sort menu button
 
 private struct SortMenuButton: View {
@@ -209,21 +357,36 @@ private struct SortMenuButton: View {
     var body: some View {
         let (currentOrder, descending) = model.sortState(forLevel: level)
         Menu {
-            ForEach(FileSortOrder.allCases, id: \.rawValue) { order in
-                Button {
-                    let newDescending = (currentOrder == order)
-                        ? !descending
-                        : (order == .dateModified || order == .dateCreated)
-                    model.setSort(order: order, descending: newDescending, forLevel: level)
-                } label: {
-                    HStack {
-                        Text(order.label)
-                        if currentOrder == order {
-                            Image(systemName: descending ? "chevron.down" : "chevron.up")
-                        }
-                    }
+            // Inline pickers render as native checkmarked menu items: the
+            // macOS way to mark the current choice. Order and direction are
+            // separate groups, the same shape as the ··· menu's Sort By.
+            Picker("Sort By", selection: Binding(
+                get: { currentOrder },
+                set: { order in
+                    guard order != currentOrder else { return }
+                    model.setSort(order: order, descending: order.defaultDescending, forLevel: level)
+                }
+            )) {
+                ForEach(FileSortOrder.allCases, id: \.self) { order in
+                    Text(order.label).tag(order)
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
+
+            Divider()
+
+            Picker("Direction", selection: Binding(
+                get: { descending },
+                set: { model.setSort(order: currentOrder, descending: $0, forLevel: level) }
+            )) {
+                ForEach([currentOrder.defaultDescending, !currentOrder.defaultDescending],
+                        id: \.self) { direction in
+                    Text(currentOrder.directionLabel(descending: direction)).tag(direction)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
         } label: {
             Image(systemName: "arrow.up.arrow.down")
                 .font(.system(size: 11, weight: .medium))
@@ -232,6 +395,8 @@ private struct SortMenuButton: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
+        .help("Sort")
+        .accessibilityLabel("Sort")
     }
 }
 
@@ -285,7 +450,6 @@ struct LevelListBody: View {
     let level: Int
     @ObservedObject var model: CascadeModel
     @StateObject private var selectionState = SelectionState()
-    @FocusState private var searchFocused: Bool
 
     // Resize callbacks — only provided for level 0 from CascadeRootView.
     var onResizeBegan: (() -> Void)?
@@ -334,7 +498,8 @@ struct LevelListBody: View {
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
-                if model.searchVisible[level] == true {
+                // Level 0's filter lives in the popover header (RootSearchField).
+                if level != 0, model.searchVisible[level] == true {
                     searchBarView
                     Divider()
                 }
@@ -370,17 +535,9 @@ struct LevelListBody: View {
         .onDisappear {
             model.setSelectedURLs([], forLevel: level)
         }
-        .onChange(of: model.focusSearchLevel) { val in
-            guard val == level else { return }
-            model.focusSearchLevel = nil
-            // Only level 0 (popover) can become key — peek levels use virtual typing.
-            if level == 0 {
-                DispatchQueue.main.async { searchFocused = true }
-            }
-        }
     }
 
-    // MARK: - Search bar
+    // MARK: - Search bar (peeks)
 
     @ViewBuilder private var searchBarView: some View {
         HStack(spacing: 6) {
@@ -388,30 +545,19 @@ struct LevelListBody: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.tertiary)
 
-            if level == 0 {
-                // The popover window can become key — use a real text field.
-                TextField("Filter…", text: Binding(
-                    get: { model.filterText[level] ?? "" },
-                    set: { model.setFilter($0, forLevel: level, deferFocus: true) }
-                ))
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .focused($searchFocused)
-            } else {
-                // Peek windows can never become key, so a real text field can't
-                // receive focus. Instead the key monitor intercepts printable
-                // keystrokes and writes them to model.filterText directly.
-                // This view is a read-only display of the accumulated input.
-                Group {
-                    if activeFilter.isEmpty {
-                        Text("Type to filter…").foregroundStyle(.tertiary)
-                    } else {
-                        Text(activeFilter).foregroundStyle(.primary)
-                    }
+            // Peek windows can never become key, so a real text field can't
+            // receive focus. Instead the key monitor intercepts printable
+            // keystrokes and writes them to model.filterText directly.
+            // This view is a read-only display of the accumulated input.
+            Group {
+                if activeFilter.isEmpty {
+                    Text("Type to filter").foregroundStyle(.tertiary)
+                } else {
+                    Text(activeFilter).foregroundStyle(.primary)
                 }
-                .font(.system(size: 13))
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .font(.system(size: 13))
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if isFiltering {
                 Button { model.hideSearch(forLevel: level) } label: {
@@ -420,6 +566,8 @@ struct LevelListBody: View {
                         .font(.system(size: 13))
                 }
                 .buttonStyle(.plain)
+                .help("Clear filter")
+                .accessibilityLabel("Clear filter")
             }
         }
         .padding(.horizontal, 10)
@@ -455,17 +603,11 @@ struct LevelListBody: View {
             } else {
                 OnboardingEmptyView()
             }
-        } else {
-            VStack {
-                Spacer()
-                Text(state?.readError == true ? "Can't read folder"
-                     : state?.isLoading == true ? "Loading…"
-                     : "Empty folder")
-                    .foregroundStyle(.secondary)
-                    .font(.system(size: 13))
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let state {
+            // Peeks normally never get here — LevelListView shows the empty
+            // state itself before this view exists — but if one does, it says
+            // the same thing.
+            FolderEmptyStateView(state: state)
         }
     }
 
@@ -518,7 +660,7 @@ struct LevelListBody: View {
                 parts.append(formatSize(state.totalSize))
             }
             if let modified = state.sourceModifiedAt {
-                parts.append("Modified \(formatModifiedDate(modified))")
+                parts.append("Modified \(DayFormatter.string(for: modified, midSentence: true))")
             }
             return parts.joined(separator: " · ")
         }()
@@ -549,25 +691,6 @@ struct LevelListBody: View {
     private func formatSize(_ bytes: Int64) -> String {
         Self.byteFormatter.string(fromByteCount: bytes)
     }
-
-    private func formatModifiedDate(_ date: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) {
-            return "today"
-        }
-        if calendar.isDateInYesterday(date) {
-            return "yesterday"
-        }
-        return Self.modifiedDateFormatter.string(from: date)
-    }
-
-    private static let modifiedDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        formatter.doesRelativeDateFormatting = false
-        return formatter
-    }()
 
     // MARK: - Scroll list
 
@@ -729,6 +852,33 @@ struct ResizeGripSwiftUI: View {
     let onEnded: () -> Void
 
     @State private var dragging = false
+    @State private var hovering = false
+    @State private var cursorPushed = false
+
+    /// The system's diagonal frame-resize cursor, new in macOS 15. Earlier
+    /// systems have no public equivalent, so they keep the arrow rather than
+    /// borrow a cursor that means something else — this used to be the
+    /// crosshair, which reads as "aim", not "resize".
+    private static var resizeCursor: NSCursor? {
+        if #available(macOS 15.0, *) {
+            return NSCursor.frameResize(position: .bottomRight, directions: .all)
+        }
+        return nil
+    }
+
+    /// Held for the whole drag, not just while hovering: the pointer can
+    /// outrun the 18-point grip mid-drag, and the cursor shouldn't flick back
+    /// to the arrow when it does. Popped on disappear for the reason
+    /// `HoverCursor` gives.
+    private func updateCursor() {
+        guard let cursor = Self.resizeCursor else { return }
+        let wanted = hovering || dragging
+        if wanted, !cursorPushed {
+            cursor.push(); cursorPushed = true
+        } else if !wanted, cursorPushed {
+            NSCursor.pop(); cursorPushed = false
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -751,18 +901,31 @@ struct ResizeGripSwiftUI: View {
             .fill(Color.secondary.opacity(0.7))
         }
         .frame(width: 18, height: 18)
+        .help("Drag to resize")
+        .accessibilityLabel("Resize")
         .onHover { inside in
-            if inside { NSCursor.crosshair.push() } else { NSCursor.pop() }
+            hovering = inside
+            updateCursor()
+        }
+        .onDisappear {
+            hovering = false
+            dragging = false
+            updateCursor()
         }
         .gesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
-                    if !dragging { dragging = true; onBegan() }
+                    if !dragging {
+                        dragging = true
+                        updateCursor()
+                        onBegan()
+                    }
                     onChanged(CGSize(width: value.translation.width,
                                      height: value.translation.height))
                 }
                 .onEnded { _ in
                     dragging = false
+                    updateCursor()
                     onEnded()
                 }
         )

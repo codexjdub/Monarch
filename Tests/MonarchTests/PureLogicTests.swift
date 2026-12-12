@@ -268,4 +268,35 @@ final class PureLogicTests: XCTestCase {
         XCTAssertEqual(kind("blob.bin"), PreviewKind?.none,
                        "binary content stays unpreviewable")
     }
+
+    // MARK: - Folder read failures
+
+    /// The empty state names the cause, so loadFolder must tell file
+    /// permissions apart from everything else. The privacy case (EPERM) can't
+    /// be produced here — it needs a TCC-protected folder, and what CI's
+    /// runner may read isn't ours to know — so it is covered by the shared
+    /// POSIX mapping this exercises.
+    func testLoadFolderClassifiesReadFailures() throws {
+        let dir = try makeDir("readfailure")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+        func load(_ url: URL) -> CascadeModel.FolderContents {
+            CascadeModel.loadFolder(url, pinnedURLs: [], sortOrder: .name,
+                                    showHidden: false, descending: false)
+        }
+
+        XCTAssertEqual(load(dir).readFailure, .noPermission, "chmod 000 is EACCES")
+        // Outside `dir`: a path *inside* the locked folder fails with EACCES
+        // too, since the lookup can't get through it.
+        let missing = dir.deletingLastPathComponent()
+            .appendingPathComponent("PureLogicTests-absent-\(UUID().uuidString)")
+        XCTAssertEqual(load(missing).readFailure, .other,
+                       "a missing path is neither permission case")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        XCTAssertNil(load(dir).readFailure, "a readable folder reports no failure")
+    }
 }

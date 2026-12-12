@@ -391,11 +391,13 @@ extension DraggableNSView /* Context Menu */ {
         }
 
         guard includeFinderAndAppActions, urlsToAct.count == 1 else { return }
-        menu.addItem(withTitle: "Show in Finder", action: #selector(showInFinder), keyEquivalent: "").target = self
+        addShortcutItem(to: menu, title: "Show in Finder", action: #selector(showInFinder),
+                        key: "\r", modifiers: .command)
         // Hidden for a greyed-out shortcut whose target is gone — Finder has
         // nothing to show for a path that doesn't exist.
         if item.exists {
-            menu.addItem(withTitle: "Get Info", action: #selector(showInfo), keyEquivalent: "").target = self
+            addShortcutItem(to: menu, title: "Get Info", action: #selector(showInfo),
+                            key: "i", modifiers: .command)
         }
         if !item.isDirectory, let openWithMenu = buildOpenWithMenu(for: item.url) {
             let owItem = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
@@ -410,9 +412,11 @@ extension DraggableNSView /* Context Menu */ {
 
     private func addCopyAndShareItems(to menu: NSMenu, item: FileItem, urlsToAct: [URL]) {
         let copyTitle = urlsToAct.count > 1 ? "Copy \(urlsToAct.count) Items" : "Copy"
-        menu.addItem(withTitle: copyTitle, action: #selector(copyFiles), keyEquivalent: "").target = self
+        addShortcutItem(to: menu, title: copyTitle, action: #selector(copyFiles),
+                        key: "c", modifiers: .command)
         let copyPathTitle = urlsToAct.count > 1 ? "Copy Paths" : "Copy Path"
-        menu.addItem(withTitle: copyPathTitle, action: #selector(copyPath), keyEquivalent: "").target = self
+        addShortcutItem(to: menu, title: copyPathTitle, action: #selector(copyPath),
+                        key: "c", modifiers: [.command, .option])
         if urlsToAct.count == 1 {
             menu.addItem(withTitle: "Copy Name", action: #selector(copyName), keyEquivalent: "").target = self
         }
@@ -472,9 +476,19 @@ extension DraggableNSView /* Context Menu */ {
 
     private func addTrashItem(to menu: NSMenu, urlsToAct: [URL]) {
         let trashTitle = urlsToAct.count > 1 ? "Move \(urlsToAct.count) Items to Trash" : "Move to Trash"
-        let trashItem = menu.addItem(withTitle: trashTitle, action: #selector(moveToTrash), keyEquivalent: "\u{8}")
-        trashItem.keyEquivalentModifierMask = [.command]
-        trashItem.target = self
+        addShortcutItem(to: menu, title: trashTitle, action: #selector(moveToTrash),
+                        key: "\u{8}", modifiers: .command)
+    }
+
+    /// A menu item that shows the key doing the same thing on the highlighted
+    /// row (`StatusItemController.rowShortcutIntent`). Only list keys that
+    /// really work there — the menu advertised ⌘⌫ for a long time while the
+    /// key did nothing outside the open menu.
+    private func addShortcutItem(to menu: NSMenu, title: String, action: Selector,
+                                 key: String, modifiers: NSEvent.ModifierFlags) {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        item.target = self
     }
 
     private func addRemoveFromMonarchItem(to menu: NSMenu) {
@@ -565,39 +579,14 @@ extension DraggableNSView /* Actions */ {
 
     @objc private func showInFinder() {
         guard let url = fileItem?.url else { return }
-        FrequentStore.shared.recordAccess(url)
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        FileActions.showInFinder(url)
     }
 
-    /// Opens Finder's own Get Info window for the item. Folder sizes come
-    /// from Finder, so Monarch never walks a directory tree itself.
-    ///
-    /// Uses Finder's "Show Info" Service, not an Apple Event. Services travel
-    /// over the pasteboard and need no Automation permission. An Apple Event
-    /// would prompt "Monarch wants to control Finder" — and with ad-hoc
-    /// signing that grant is tied to a signature that changes on every
-    /// build, so it would prompt again after each rebuild.
-    ///
-    /// Deliberately doesn't record a Frequent access: inspecting an item
-    /// isn't using it.
+    /// Finder's Get Info window — see `FileActions.showInfo` for why it goes
+    /// through a Service.
     @objc private func showInfo() {
         guard let url = fileItem?.url else { return }
-        // A private named pasteboard, reused rather than released: a Service
-        // may read it after NSPerformService returns, and releasing it early
-        // would hand Finder an empty request.
-        let pb = NSPasteboard(name: NSPasteboard.Name("com.monarch.app.getinfo"))
-        let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
-        pb.clearContents()
-        pb.writeObjects([url as NSURL])
-        pb.addTypes([filenames], owner: nil)
-        pb.setPropertyList([url.path], forType: filenames)
-
-        if !NSPerformService("Finder/Show Info", pb) {
-            // The Service can be switched off in System Settings → Keyboard →
-            // Keyboard Shortcuts → Services. Fall back to revealing the item
-            // so the click still lands somewhere; ⌘I in Finder finishes it.
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
+        FileActions.showInfo(url)
     }
 
     @objc private func openInTerminal() {
@@ -607,18 +596,11 @@ extension DraggableNSView /* Actions */ {
     }
 
     @objc private func copyFiles() {
-        let urls = currentActionURLs()
-        guard !urls.isEmpty else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects(urls.map { $0 as NSURL })
+        FileActions.copy(currentActionURLs())
     }
 
     @objc private func copyPath() {
-        let urls = currentActionURLs()
-        guard !urls.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+        FileActions.copyPaths(currentActionURLs())
     }
 
     @objc private func copyName() {
@@ -685,24 +667,12 @@ extension DraggableNSView /* Actions */ {
         if urls.count == 1,
            fileItem?.role == .rootShortcut,
            removeFromRootHandler != nil {
-            NSWorkspace.shared.recycle(urls) { [weak self] _, error in
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    if let error {
-                        self.showFileOperationError(title: "Couldn't Move to Trash", error: error)
-                    } else {
-                        self.removeFromRootHandler?()
-                    }
-                }
-            }
+            // Trashing a shortcut's target also removes the shortcut, so
+            // Monarch doesn't leave itself a broken row.
+            FileActions.moveToTrash(urls) { [weak self] in self?.removeFromRootHandler?() }
             return
         }
-        NSWorkspace.shared.recycle(urls) { [weak self] _, error in
-            guard let error else { return }
-            DispatchQueue.main.async {
-                self?.showFileOperationError(title: "Couldn't Move to Trash", error: error)
-            }
-        }
+        FileActions.moveToTrash(urls)
     }
 
     @objc private func renameAction() {
@@ -738,10 +708,7 @@ extension DraggableNSView /* Actions */ {
     }
 
     private func showFileOperationError(title: String, error: Error) {
-        let err = NSAlert()
-        err.messageText = title
-        err.informativeText = error.localizedDescription
-        err.runModal()
+        FileActions.showError(title: title, error: error)
     }
 
     /// "/" builds a subpath (appendingPathComponent treats it as a separator,

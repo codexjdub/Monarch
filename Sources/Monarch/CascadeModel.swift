@@ -36,6 +36,8 @@ final class CascadeModel: ObservableObject {
     // Search state
     @Published var filterText: [Int: String] = [:]
     @Published var searchVisible: [Int: Bool] = [:]
+    /// Set to 0 to ask the popover header's filter field to take keyboard
+    /// focus; the field clears it. Only ever 0 — see `showSearch`.
     @Published var focusSearchLevel: Int? = nil
     @Published private(set) var filterHighlightIndex: [Int: Int] = [:]
     @Published private(set) var clearSelectionVersion: Int = 0
@@ -163,6 +165,15 @@ final class CascadeModel: ObservableObject {
         case showSearch
         case insertSearchText(String)
         case deleteSearchBackward
+        /// ⌘⌫ while a peek's filter is open: delete it all, as ⌘⌫ does in
+        /// any text field. Never Trash — see StatusItemController.
+        case clearSearchText
+        // Finder's keys on the highlighted row; each matches a context-menu item.
+        case copyFocused        // ⌘C
+        case copyFocusedPaths   // ⌥⌘C
+        case revealFocused      // ⌘↩
+        case getInfoFocused     // ⌘I
+        case trashFocused       // ⌘⌫
     }
 
     enum KeyIntentResult {
@@ -173,7 +184,28 @@ final class CascadeModel: ObservableObject {
 
     func showSearch(forLevel level: Int) {
         searchVisible[level] = true
-        focusSearchLevel = level
+        // Only level 0 has a real text field to focus (the popover header's).
+        // Peeks can never become key; their filter is typed through the key
+        // monitor, so there is nothing to focus.
+        if level == 0 { focusSearchLevel = 0 }
+    }
+
+    /// Typing with no filter open starts one, already holding what was typed —
+    /// the Spotlight and Finder convention, instead of requiring ⌘F first.
+    private func beginSearch(withText text: String, forLevel level: Int) {
+        if level == 0 { searchCaretToEnd = true }
+        showSearch(forLevel: level)
+        setFilter(text, forLevel: level)
+    }
+
+    /// Set by `beginSearch` so the header field puts the caret after the text
+    /// it was opened with instead of selecting it (see `RootSearchField`).
+    /// Read once, by the field, through `takeSearchCaretToEnd()`.
+    private var searchCaretToEnd = false
+
+    func takeSearchCaretToEnd() -> Bool {
+        defer { searchCaretToEnd = false }
+        return searchCaretToEnd
     }
 
     func hideSearch(forLevel level: Int) {
@@ -182,6 +214,7 @@ final class CascadeModel: ObservableObject {
         filterHighlightIndex.removeValue(forKey: level)
         invalidateVisibleCache(forLevel: level)
         if focusSearchLevel == level { focusSearchLevel = nil }
+        if level == 0 { searchCaretToEnd = false }
     }
 
     func setFilter(_ text: String, forLevel level: Int, deferFocus: Bool = false) {
@@ -311,14 +344,68 @@ final class CascadeModel: ObservableObject {
             showSearch(forLevel: focus.level)
             return .handled
         case .insertSearchText(let text):
-            guard searchVisible[focus.level] == true else { return .unhandled }
+            guard searchVisible[focus.level] == true else {
+                // Whitespace alone never starts a filter. Space is Quick Look
+                // when no search is open, and a filter of " " matches nothing
+                // useful.
+                guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return .unhandled }
+                beginSearch(withText: text, forLevel: focus.level)
+                return .handled
+            }
             setFilter((filterText[focus.level] ?? "") + text, forLevel: focus.level)
             return .handled
         case .deleteSearchBackward:
             guard searchVisible[focus.level] == true else { return .unhandled }
             setFilter(String((filterText[focus.level] ?? "").dropLast()), forLevel: focus.level)
             return .handled
+        case .clearSearchText:
+            guard searchVisible[focus.level] == true else { return .unhandled }
+            setFilter("", forLevel: focus.level)
+            return .handled
+        case .copyFocused:
+            // A missing shortcut has no file to put on the pasteboard; its
+            // path (⌥⌘C) is still meaningful, so that one isn't gated.
+            guard let targets = keyboardActionTargets(), targets.item.exists else { return .handled }
+            FileActions.copy(targets.urls)
+            return .handled
+        case .copyFocusedPaths:
+            guard let targets = keyboardActionTargets() else { return .handled }
+            FileActions.copyPaths(targets.urls)
+            return .handled
+        case .revealFocused:
+            guard let item = focusedVisibleItem(), item.exists else { return .handled }
+            FileActions.showInFinder(item.url)
+            return .handled
+        case .getInfoFocused:
+            guard let item = focusedVisibleItem(), item.exists else { return .handled }
+            FileActions.showInfo(item.url)
+            return .handled
+        case .trashFocused:
+            guard let targets = keyboardActionTargets(), targets.item.exists else { return .handled }
+            if targets.urls.count == 1, focus.level == 0, targets.item.role == .rootShortcut {
+                // Same rule as the context menu: trashing a shortcut's target
+                // also removes the shortcut, once the move has landed.
+                let url = targets.item.url
+                FileActions.moveToTrash(targets.urls) { [weak self] in self?.onRemoveRoot?(url) }
+            } else {
+                FileActions.moveToTrash(targets.urls)
+            }
+            return .handled
         }
+    }
+
+    /// What a keyboard shortcut on the highlighted row acts on. Same rule as
+    /// the context menu: the multi-selection when the highlighted row is part
+    /// of it, otherwise just that row. A selection elsewhere in the list is
+    /// left alone — ⌘⌫ must never trash rows the highlight isn't on.
+    private func keyboardActionTargets() -> (item: FileItem, urls: [URL])? {
+        guard let item = focusedVisibleItem() else { return nil }
+        if let selected = selectedURLsByLevel[focus.level],
+           selected.count > 1, selected.contains(item.url) {
+            let ordered = selected.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            return (item, ordered)
+        }
+        return (item, [item.url])
     }
 
     func focusedVisibleItem() -> FileItem? {
@@ -444,7 +531,7 @@ final class CascadeModel: ObservableObject {
             frequentItems = []
         }
 
-        let items: [FileItem]
+        var items: [FileItem]
         let sections: [Section]
         if frequentItems.isEmpty {
             items = rootItems
@@ -459,6 +546,7 @@ final class CascadeModel: ObservableObject {
             }
             sections = builtSections
         }
+        applyLevel0SniffCache(to: &items)
 
         if levels.isEmpty {
             levels = [Level(source: nil, content: .folder(items: items, sections: sections, rowFrames: [:]))]
@@ -482,6 +570,59 @@ final class CascadeModel: ObservableObject {
             }
         }
         updateFilterHighlight(forLevel: 0)
+        resolveLevel0PreviewKinds()
+    }
+
+    // MARK: - Level-0 content sniff (preview routing layer 3)
+    //
+    // `loadFolder` sniffs a peek's unclassified files off-main as part of the
+    // load. Level 0 is built on the main actor, where reading file bytes could
+    // block on a hung mount, so its sniff runs in the background instead and
+    // upgrades the rows when it lands. Without it, a shortcut or Frequent file
+    // with an unknown extension never previewed at level 0, though the same
+    // file previewed fine one level down.
+
+    /// Results by URL, valid while the file's modification date is unchanged.
+    /// Level 0 is rebuilt on every popover open; this lets a rebuild mark
+    /// known text files previewable straight away instead of re-reading them.
+    private var level0SniffCache: [URL: (modified: Date?, isText: Bool)] = [:]
+
+    private func applyLevel0SniffCache(to items: inout [FileItem]) {
+        let candidates = Set(items.filter(\.needsContentSniff).map(\.url))
+        level0SniffCache = level0SniffCache.filter { candidates.contains($0.key) }
+        for i in items.indices where items[i].needsContentSniff {
+            if let hit = level0SniffCache[items[i].url],
+               hit.modified == items[i].contentModifiedAt, hit.isText {
+                items[i].previewKind = .text
+            }
+        }
+    }
+
+    private func resolveLevel0PreviewKinds() {
+        guard levels.indices.contains(0) else { return }
+        let pending: [(url: URL, modified: Date?)] = levels[0].items
+            .filter { item in
+                guard item.needsContentSniff else { return false }
+                guard let hit = level0SniffCache[item.url] else { return true }
+                return hit.modified != item.contentModifiedAt
+            }
+            .prefix(FileItem.contentSniffBudget)
+            .map { ($0.url, $0.contentModifiedAt) }
+        guard !pending.isEmpty else { return }
+        Task { [weak self] in
+            // `needsContentSniff` already excludes network volumes and iCloud
+            // files whose bytes aren't local, so these reads neither stall
+            // nor download.
+            let results = await Task.detached(priority: .utility) {
+                pending.map { (url: $0.url, modified: $0.modified, isText: FileItem.looksLikeText(at: $0.url)) }
+            }.value
+            guard let self, self.levels.indices.contains(0) else { return }
+            for r in results {
+                self.level0SniffCache[r.url] = (r.modified, r.isText)
+            }
+            let textURLs = Set(results.filter(\.isText).map(\.url))
+            if !textURLs.isEmpty { self.levels[0].upgradeToTextPreview(textURLs) }
+        }
     }
 
     private func installWatcher(forLevel level: Int, url: URL) {
@@ -545,7 +686,7 @@ final class CascadeModel: ObservableObject {
                                   result.sections,
                                   totalSize: result.totalSize,
                                   sourceModifiedAt: result.sourceModifiedAt,
-                                  readError: result.readError,
+                                  readFailure: result.readFailure,
                                   unmountedVolumeName: result.unmountedVolumeName)
         invalidateVisibleCache(forLevel: level)
         updateFilterHighlight(forLevel: level)
@@ -969,7 +1110,7 @@ final class CascadeModel: ObservableObject {
             self.levels[level].setContents(result.items, result.sections,
                                            totalSize: result.totalSize,
                                            sourceModifiedAt: result.sourceModifiedAt,
-                                           readError: result.readError,
+                                           readFailure: result.readFailure,
                                            unmountedVolumeName: result.unmountedVolumeName)
             self.invalidateVisibleCache(forLevel: level)
         }

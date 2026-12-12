@@ -1,0 +1,83 @@
+import AppKit
+
+// MARK: - File actions
+//
+// File operations reachable both from a row's context menu and from the
+// keyboard shortcuts on the highlighted row (⌘C, ⌥⌘C, ⌘↩, ⌘I, ⌘⌫). One
+// implementation each, so the menu and the keys can't drift apart.
+
+@MainActor
+enum FileActions {
+    static func copy(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects(urls.map { $0 as NSURL })
+    }
+
+    /// Newline-separated, so a multi-selection pastes one path per line.
+    static func copyPaths(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+    }
+
+    static func showInFinder(_ url: URL) {
+        FrequentStore.shared.recordAccess(url)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// Opens Finder's own Get Info window for the item. Folder sizes come
+    /// from Finder, so Monarch never walks a directory tree itself.
+    ///
+    /// Uses Finder's "Show Info" Service, not an Apple Event. Services travel
+    /// over the pasteboard and need no Automation permission. An Apple Event
+    /// would prompt "Monarch wants to control Finder" — and with ad-hoc
+    /// signing that grant is tied to a signature that changes on every
+    /// build, so it would prompt again after each rebuild.
+    ///
+    /// Deliberately doesn't record a Frequent access: inspecting an item
+    /// isn't using it.
+    static func showInfo(_ url: URL) {
+        // A private named pasteboard, reused rather than released: a Service
+        // may read it after NSPerformService returns, and releasing it early
+        // would hand Finder an empty request.
+        let pb = NSPasteboard(name: NSPasteboard.Name("com.monarch.app.getinfo"))
+        let filenames = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+        pb.clearContents()
+        pb.writeObjects([url as NSURL])
+        pb.addTypes([filenames], owner: nil)
+        pb.setPropertyList([url.path], forType: filenames)
+
+        if !NSPerformService("Finder/Show Info", pb) {
+            // The Service can be switched off in System Settings → Keyboard →
+            // Keyboard Shortcuts → Services. Fall back to revealing the item
+            // so the action still lands somewhere; ⌘I in Finder finishes it.
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    /// Moves `urls` to the Trash and reports a failure in an alert.
+    /// `onSuccess` runs only once the move has landed — removing a root
+    /// shortcut any earlier would drop it even when its target couldn't be
+    /// trashed.
+    static func moveToTrash(_ urls: [URL], onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.recycle(urls) { _, error in
+            DispatchQueue.main.async {
+                if let error {
+                    showError(title: "Couldn't Move to Trash", error: error)
+                } else {
+                    onSuccess?()
+                }
+            }
+        }
+    }
+
+    static func showError(title: String, error: Error) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+    }
+}
