@@ -23,6 +23,8 @@ class StatusItemController: NSObject {
     /// True from `popoverWillClose` to `popoverDidClose` — the close
     /// animation, during which `popover.isShown` still reads true.
     private var popoverClosing = false
+    /// Puts the Monarch icon back after the drop checkmark (`flashAddedCheckmark`).
+    private var iconRestoreTask: Task<Void, Never>?
 
     init(store: ShortcutStore) {
         self.store = store
@@ -127,13 +129,33 @@ class StatusItemController: NSObject {
         ])
         overlay.onDrop = { [weak self] urls in
             guard let self else { return }
-            for url in urls { self.store.add(url) }
+            var changed = false
+            for url in urls {
+                if self.store.add(url) { changed = true }
+            }
+            if changed { self.flashAddedCheckmark() }
         }
         overlay.onHighlight = { [weak self] on in
             self?.statusItem.button?.highlight(on)
         }
         overlay.onHoverChange = { [weak self] inside in
             self?.handleStatusItemHover(inside)
+        }
+    }
+
+    /// After a drop on the icon adds or relinks a shortcut, the icon turns
+    /// into a checkmark for a second. A drop that changed nothing shows none.
+    private func flashAddedCheckmark() {
+        guard let button = statusItem.button,
+              let check = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Shortcut added")?
+                .withSymbolConfiguration(.init(pointSize: 15, weight: .semibold)) else { return }
+        check.isTemplate = true
+        button.image = check
+        iconRestoreTask?.cancel()
+        iconRestoreTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.statusItem.button?.image = Self.makeStatusIcon()
         }
     }
 

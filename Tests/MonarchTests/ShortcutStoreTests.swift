@@ -162,4 +162,17 @@ final class ShortcutStoreTests: XCTestCase {
         XCTAssertEqual(store.shortcuts.map(\.url.path), [flaky.path, stable.path],
                        "promotion keeps the entry's original position")
     }
+
+    /// The menu bar icon shows a checkmark only when a drop changed something.
+    @MainActor
+    func testAddReportsWhetherItChangedAnything() async throws {
+        let a = try makeTempDir("a")
+        let store = ShortcutStore()
+        let loaded = await waitUntil { store.initialLoadApplied }
+        XCTAssertTrue(loaded, "initial load must apply")
+
+        XCTAssertTrue(store.add(a), "a new shortcut is a change")
+        XCTAssertFalse(store.add(a), "re-adding a resolved shortcut changes nothing")
+        XCTAssertEqual(store.shortcuts.map(\.url.path), [a.path])
+    }
 }

@@ -235,21 +235,25 @@ final class ShortcutStore: ObservableObject {
 
     // MARK: - Mutations
 
-    func add(_ url: URL) {
+    /// Adds `url` as a shortcut. Returns false when it was already there and
+    /// resolved, so nothing changed (the menu bar icon only confirms a change).
+    @discardableResult
+    func add(_ url: URL) -> Bool {
         // Path-based match so re-adding an unresolved shortcut's location
         // (e.g. the folder was recreated) acts as a relink instead of a no-op
         // against a placeholder row.
         if let idx = shortcuts.firstIndex(where: { $0.url.path == url.path }) {
-            guard shortcuts[idx].isUnresolved else { return }
+            guard shortcuts[idx].isUnresolved else { return false }
             var updated = shortcuts
             updated[idx] = RootShortcut(url: url, alias: updated[idx].alias,
                                         bookmarkBlob: Settings.shared.makeBookmark(for: url))
             shortcuts = updated
             persist()
-            return
+            return true
         }
         shortcuts.append(RootShortcut(url: url, bookmarkBlob: Settings.shared.makeBookmark(for: url)))
         persist()
+        return true
     }
 
     func remove(_ url: URL) {
