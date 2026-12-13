@@ -41,6 +41,9 @@ final class CascadeModel: ObservableObject {
     /// at level L+1. Used for "on-path" highlighting and for restoring focus when
     /// backing out.
     @Published private(set) var pathIndices: [Int: Int] = [:]
+    /// Row screen frames, for peek placement. Not published: no view reads
+    /// them. See `RowFrameTable`.
+    private var rowFrames = RowFrameTable()
 
     // Search state
     @Published var filterText: [Int: String] = [:]
@@ -561,7 +564,7 @@ final class CascadeModel: ObservableObject {
         applyLevel0SniffCache(to: &items)
 
         if levels.isEmpty {
-            levels = [Level(source: nil, content: .folder(items: items, sections: sections, rowFrames: [:]))]
+            levels = [Level(source: nil, content: .folder(items: items, sections: sections))]
         } else {
             levels[0].setContents(items, sections)
         }
@@ -734,16 +737,9 @@ final class CascadeModel: ObservableObject {
     // MARK: - Row frame reporting (from RowFrameReporter)
 
     func setRowFrame(level: Int, index: Int, frame: NSRect) {
-        guard levels.indices.contains(level) else { return }
-        levels[level].setRowFrame(index, frame)
-    }
-
-    func hitTestRow(level: Int, at screenPoint: NSPoint) -> Int {
-        guard levels.indices.contains(level) else { return -1 }
-        for (idx, rect) in levels[level].rowFrames where rect.contains(screenPoint) {
-            return idx
-        }
-        return -1
+        guard levels.indices.contains(level), case .folder = levels[level].content else { return }
+        rowFrames.set(frame, row: index, in: levels[level].contentID,
+                      liveIDs: Set(levels.map(\.contentID)))
     }
 
     // MARK: - Mouse inputs (from WindowMouseTracker)
@@ -1108,7 +1104,7 @@ final class CascadeModel: ObservableObject {
         // Install a placeholder level with empty contents; present the peek
         // immediately so hover feels instant. If this level already exists,
         // PeekWindowManager reuses that window and animates it into place.
-        let placeholder = Level(source: folder, content: .folder(items: [], sections: [], rowFrames: [:]), isLoading: true)
+        let placeholder = Level(source: folder, content: .folder(items: [], sections: []), isLoading: true)
         guard installLevel(placeholder, atLevel: level, parentIndex: parentIndex) else { return }
         installWatcher(forLevel: level, url: folder)
         let content = AnyView(LevelListView(level: level, model: self))
@@ -1198,7 +1194,7 @@ final class CascadeModel: ObservableObject {
 
     private func parentAnchor(forLevel level: Int, parentIndex: Int) -> NSRect? {
         guard levels.indices.contains(level - 1),
-              let anchor = levels[level - 1].rowFrames[parentIndex],
+              let anchor = rowFrames.frame(row: parentIndex, in: levels[level - 1].contentID),
               !anchor.isEmpty else { return nil }
         return anchor
     }

@@ -4,8 +4,9 @@ import SwiftUI
 // MARK: - Row Frame Reporter
 //
 // Attached to each row; reports the row's screen frame to the model so that
-// the window mouse tracker (and keyboard drill-in) can position peeks and
-// hit-test the cursor against rows. Stateless — just geometry.
+// a peek opened from the row (by hover or keyboard drill-in) lines up with
+// it. The model files reports outside its published state (`RowFrameTable`),
+// so reporting never redraws anything. Stateless — just geometry.
 
 struct RowFrameReporter: NSViewRepresentable {
     let level: Int

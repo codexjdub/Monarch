@@ -54,8 +54,43 @@ extension CascadeModel {
     /// A level renders one of two things: a folder's contents (list of rows),
     /// or a file preview (image / PDF / markdown / text).
     enum Content {
-        case folder(items: [FileItem], sections: [Section], rowFrames: [Int: NSRect])
+        case folder(items: [FileItem], sections: [Section])
         case preview(kind: PreviewKind, url: URL)
+    }
+
+    /// Screen frames of folder rows, which peek placement reads to line a peek
+    /// up with the row that opened it. Kept outside the published `levels` on
+    /// purpose: visible rows report on every scroll step, and storing that in
+    /// `levels` made SwiftUI re-check every view for each report while no
+    /// view reads the frames. Measured 2026-12-12 while scrolling and
+    /// hovering peeks: reports were 81% of all change notices (busiest
+    /// seconds about 165 reports against 30 real changes).
+    ///
+    /// Frames are filed under the level's `contentID`, which changes whenever
+    /// the level's contents are replaced. A frame saved for old contents can't
+    /// be found under the new ID, so no write site has to remember to clear
+    /// anything; a missing frame sends peek placement down its retry path.
+    struct RowFrameTable {
+        private var frames: [UUID: [Int: NSRect]] = [:]
+
+        func frame(row index: Int, in contentID: UUID) -> NSRect? {
+            frames[contentID]?[index]
+        }
+
+        /// Records a row's frame. The first frame filed under a new content ID
+        /// also drops the frames of contents no longer in `liveIDs`, so the
+        /// table never holds more than the levels on screen.
+        mutating func set(_ frame: NSRect, row index: Int, in contentID: UUID,
+                          liveIDs: @autoclosure () -> Set<UUID>) {
+            if frames[contentID] == nil {
+                let live = liveIDs()
+                frames = frames.filter { live.contains($0.key) }
+            }
+            frames[contentID, default: [:]][index] = frame
+        }
+
+        /// Number of contents with saved frames (for tests).
+        var contentCount: Int { frames.count }
     }
 
     /// A named section in a folder level. Indices refer to the flat `items` array.
@@ -84,6 +119,9 @@ extension CascadeModel {
         /// True while an async load is in flight and no contents have arrived yet.
         /// Used by views to distinguish a genuinely empty folder from "still loading".
         var isLoading: Bool
+        /// Changes whenever the contents are replaced (a new level or
+        /// `setContents`). Row frames are filed under it (`RowFrameTable`).
+        private(set) var contentID = UUID()
 
         init(source: URL?,
              content: Content,
@@ -103,19 +141,16 @@ extension CascadeModel {
 
         // Convenience accessors (return empty for preview levels).
         var items: [FileItem] {
-            if case .folder(let items, _, _) = content { return items }
+            if case .folder(let items, _) = content { return items }
             return []
         }
         var sections: [Section] {
-            if case .folder(_, let secs, _) = content { return secs }
+            if case .folder(_, let secs) = content { return secs }
             return []
         }
-        var rowFrames: [Int: NSRect] {
-            if case .folder(_, _, let frames) = content { return frames }
-            return [:]
-        }
-        /// For .folder levels, swap in new items + sections and clear frame
-        /// reports because they are index-based and belong to the old contents.
+        /// For .folder levels, swap in new items + sections. Takes a new
+        /// `contentID`: row frames are index-based and belong to the old
+        /// contents, so the frames filed under the old ID stop counting.
         /// Clears `isLoading` — by the time contents arrive, loading is done.
         mutating func setContents(_ newItems: [FileItem],
                                   _ newSections: [Section],
@@ -124,8 +159,9 @@ extension CascadeModel {
                                   readFailure: ReadFailure? = nil,
                                   unmountedVolumeName: String? = nil) {
             if case .folder = content {
-                content = .folder(items: newItems, sections: newSections, rowFrames: [:])
+                content = .folder(items: newItems, sections: newSections)
             }
+            contentID = UUID()
             if let totalSize { self.totalSize = totalSize }
             if let sourceModifiedAtUpdate = sourceModifiedAt {
                 self.sourceModifiedAt = sourceModifiedAtUpdate
@@ -136,24 +172,18 @@ extension CascadeModel {
         }
         /// Upgrades the items at `urls` to text previews in place — how the
         /// level-0 content sniff lands. Unlike `setContents` this keeps the
-        /// row frames: the rows are still the same rows, and nothing would
-        /// re-report the frames of a row whose identity didn't change.
+        /// `contentID`, and so the row frames: the rows are still the same
+        /// rows, and nothing would re-report the frames of a row whose
+        /// identity didn't change.
         mutating func upgradeToTextPreview(_ urls: Set<URL>) {
-            guard case .folder(var items, let secs, let frames) = content else { return }
+            guard case .folder(var items, let secs) = content else { return }
             var changed = false
             for i in items.indices
             where items[i].previewKind == nil && items[i].needsContentSniff && urls.contains(items[i].url) {
                 items[i].previewKind = .text
                 changed = true
             }
-            if changed { content = .folder(items: items, sections: secs, rowFrames: frames) }
-        }
-        /// For .folder levels, record a row's screen frame.
-        mutating func setRowFrame(_ index: Int, _ frame: NSRect) {
-            if case .folder(let items, let secs, var frames) = content {
-                frames[index] = frame
-                content = .folder(items: items, sections: secs, rowFrames: frames)
-            }
+            if changed { content = .folder(items: items, sections: secs) }
         }
         var isPreview: Bool {
             if case .preview = content { return true }
