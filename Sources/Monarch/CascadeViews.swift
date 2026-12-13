@@ -882,39 +882,11 @@ struct LevelListBody: View {
 
 // MARK: - Resize grip
 
+/// The grip's dots in SwiftUI; its cursor and drag in `ResizeGripNSView`.
 struct ResizeGripSwiftUI: View {
     let onBegan: () -> Void
     let onChanged: (CGSize) -> Void
     let onEnded: () -> Void
-
-    @State private var dragging = false
-    @State private var hovering = false
-    @State private var cursorPushed = false
-
-    /// The system's diagonal frame-resize cursor, new in macOS 15. Earlier
-    /// systems have no public equivalent, so they keep the arrow rather than
-    /// borrow a cursor that means something else — this used to be the
-    /// crosshair, which reads as "aim", not "resize".
-    private static var resizeCursor: NSCursor? {
-        if #available(macOS 15.0, *) {
-            return NSCursor.frameResize(position: .bottomRight, directions: .all)
-        }
-        return nil
-    }
-
-    /// Held for the whole drag, not just while hovering: the pointer can
-    /// outrun the 18-point grip mid-drag, and the cursor shouldn't flick back
-    /// to the arrow when it does. Popped on disappear for the reason
-    /// `HoverCursor` gives.
-    private func updateCursor() {
-        guard let cursor = Self.resizeCursor else { return }
-        let wanted = hovering || dragging
-        if wanted, !cursorPushed {
-            cursor.push(); cursorPushed = true
-        } else if !wanted, cursorPushed {
-            NSCursor.pop(); cursorPushed = false
-        }
-    }
 
     var body: some View {
         ZStack {
@@ -937,33 +909,108 @@ struct ResizeGripSwiftUI: View {
             .fill(Color.secondary.opacity(0.7))
         }
         .frame(width: 18, height: 18)
-        .help("Drag to resize")
-        .accessibilityLabel("Resize")
-        .onHover { inside in
-            hovering = inside
-            updateCursor()
+        // The AppKit view is the accessible element: with it on top, a
+        // SwiftUI label no longer reached the accessibility tree.
+        .accessibilityHidden(true)
+        .overlay(ResizeGripTracking(onBegan: onBegan, onChanged: onChanged, onEnded: onEnded))
+    }
+}
+
+private struct ResizeGripTracking: NSViewRepresentable {
+    let onBegan: () -> Void
+    let onChanged: (CGSize) -> Void
+    let onEnded: () -> Void
+
+    func makeNSView(context: Context) -> ResizeGripNSView {
+        let view = ResizeGripNSView()
+        view.toolTip = "Drag to resize"
+        view.setAccessibilityElement(true)
+        view.setAccessibilityRole(.handle)
+        view.setAccessibilityLabel("Resize")
+        updateNSView(view, context: context)
+        return view
+    }
+
+    func updateNSView(_ view: ResizeGripNSView, context: Context) {
+        view.onBegan = onBegan
+        view.onChanged = onChanged
+        view.onEnded = onEnded
+    }
+}
+
+/// The grip's cursor and drag. AppKit shows the cursor that the view under
+/// the pointer gives, and asks again only when the pointer crosses a
+/// tracking area. Away from the grip, SwiftUI's footer takes no clicks, so
+/// the view under the pointer is the window's NSVisualEffectView, which
+/// gives the arrow. With nothing of its own for AppKit to cross, the grip
+/// kept that arrow: a cursor pushed on hover lost to it in 4 of 6 tries
+/// right after the popover opened, and SwiftUI's `pointerStyle` never
+/// showed after sliding along the footer onto the grip (2026-12-13). This
+/// view has its own tracking area and takes the clicks, so AppKit asks it.
+final class ResizeGripNSView: NSView {
+    var onBegan: () -> Void = {}
+    var onChanged: (CGSize) -> Void = { _ in }
+    var onEnded: () -> Void = {}
+
+    private var area: NSTrackingArea?
+    /// Where the mouse went down, while dragging: x in the window, y on the
+    /// screen (see `mouseDragged`).
+    private var dragStart: NSPoint?
+
+    /// The system's diagonal frame-resize cursor, new in macOS 15. Earlier
+    /// systems have no public equivalent, so they keep the arrow rather than
+    /// borrow a cursor that means something else — this used to be the
+    /// crosshair, which reads as "aim", not "resize".
+    private static var resizeCursor: NSCursor? {
+        if #available(macOS 15.0, *) {
+            return NSCursor.frameResize(position: .bottomRight, directions: .all)
         }
-        .onDisappear {
-            hovering = false
-            dragging = false
-            updateCursor()
-        }
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in
-                    if !dragging {
-                        dragging = true
-                        updateCursor()
-                        onBegan()
-                    }
-                    onChanged(CGSize(width: value.translation.width,
-                                     height: value.translation.height))
-                }
-                .onEnded { _ in
-                    dragging = false
-                    updateCursor()
-                    onEnded()
-                }
-        )
+        return nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        self.area = area
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if let cursor = Self.resizeCursor { cursor.set() } else { super.cursorUpdate(with: event) }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        dragStart = NSPoint(x: event.locationInWindow.x, y: NSEvent.mouseLocation.y)
+        Self.resizeCursor?.set()
+        onBegan()
+    }
+
+    /// Sets the cursor again on every step: the pointer can outrun the
+    /// 18-point grip mid-drag, and the cursor shouldn't flick back to the
+    /// arrow when it does.
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        Self.resizeCursor?.set()
+        // Across, in the window, as SwiftUI's drag measured it: the popover
+        // grows both ways around its icon, so its left edge moves away as it
+        // widens, and the width grows twice as fast as the pointer moves.
+        // That keeps the grip under the pointer. Down, on the screen: the
+        // top stays put. Screen y grows upward; the callers' grows downward.
+        onChanged(CGSize(width: event.locationInWindow.x - start.x,
+                         height: start.y - NSEvent.mouseLocation.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragStart != nil else { return }
+        dragStart = nil
+        onEnded()
+        // Let go away from the grip: nothing asks AppKit again until the
+        // pointer crosses a tracking area, so put the arrow back now.
+        if !bounds.contains(convert(event.locationInWindow, from: nil)) { NSCursor.arrow.set() }
     }
 }

@@ -1659,18 +1659,57 @@ def check_sort_menu(d, c):
     d.key(ESC)
     d.key(ESC)
 
-    d.close_all()
-    pop = d.open_popover()["frame"]
-    grip = d.find("Resize")
-    if grip:
-        d.move_to(grip["frame"][0] + grip["frame"][2] / 2, grip["frame"][1] + grip["frame"][3] / 2)
+    # Straight onto the grip as the popover opens, then 60 points along the
+    # footer and back, five times. The window's background view answers
+    # AppKit's cursor question with the arrow wherever SwiftUI takes no
+    # clicks, and AppKit asks again only on crossing a tracking area: a
+    # cursor pushed on hover lost on arrival in 4 of 6 tries, and SwiftUI's
+    # pointerStyle lost on every return (2026-12-13). The grip is an AppKit
+    # view with its own tracking area now.
+    seen = []
+    for _ in range(5):
+        d.close_all()
+        d.park()
+        d.open_popover()
+        grip = d.find("Resize")
+        if not grip:
+            break
+        gx, gy = grip["frame"][0] + grip["frame"][2] / 2, grip["frame"][1] + grip["frame"][3] / 2
+        d.move_to(gx, gy)
         time.sleep(0.4)
-        cur = d.h("cursor")["cursor"]
-        if cur.get("matches"):
-            c.ok("the grip shows a diagonal resize cursor", any(m.startswith("resize") for m in cur["matches"]), str(cur))
-        else:
-            c.manual("the grip shows a diagonal resize cursor", f"cursor not recognised: {cur}")
+        on = (d.h("cursor")["cursor"].get("matches") or ["?"])[0]
+        d.move_to(gx - 60, gy, ms=80)
+        time.sleep(0.3)
+        away = (d.h("cursor")["cursor"].get("matches") or ["?"])[0]
+        d.move_to(gx, gy, ms=80)
+        time.sleep(0.4)
+        back = (d.h("cursor")["cursor"].get("matches") or ["?"])[0]
+        seen.append((on, away, back))
+    if len(seen) == 5 and not any("?" in t for t in seen):
+        c.ok("the grip shows a diagonal resize cursor, every time (5 opens)",
+             all(on.startswith("resize") for on, _, _ in seen), str(seen))
+        c.ok("…the arrow beside it on the footer", all(away == "arrow" for _, away, _ in seen), str(seen))
+        c.ok("…and the resize cursor again on coming back", all(back.startswith("resize") for _, _, back in seen),
+             str(seen))
+    else:
+        c.manual("the grip shows a diagonal resize cursor", f"cursor not recognised: {seen}")
     c.manual("the cursor keeps through the grip drag and goes back to the arrow", "visual")
+    # A breadcrumb link's pointing hand, pushed on hover. SwiftUI's
+    # pointerStyle(.link) showed the arrow 3 times of 3 here: peeks are
+    # never key (2026-12-13).
+    hands = []
+    for _ in range(3):
+        d.close_all()
+        d.open_popover()
+        _, apeek = d.hover_row("Alpha", within=d.popover()["frame"])
+        _, ipeek = d.hover_row("Inner", within=apeek["frame"]) if apeek else (None, None)
+        if not ipeek:
+            break
+        d.move("Alpha", within=ipeek["frame"])
+        time.sleep(0.4)
+        hands.append((d.h("cursor")["cursor"].get("matches") or ["?"])[0])
+    c.ok("a breadcrumb link shows the pointing hand, every time (3 tries)",
+         len(hands) == 3 and all(m == "pointingHand" for m in hands), str(hands))
     c.manual("a breadcrumb's pointing hand doesn't stick when its peek closes", "not automated yet")
 
 
