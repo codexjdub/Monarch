@@ -43,6 +43,12 @@ class DraggableNSView: NSView, NSDraggingSource {
     fileprivate var isDropTarget = false { didSet { needsDisplay = true } }
     fileprivate var springLoadTimer: DispatchWorkItem?
     fileprivate static let springLoadDelay: TimeInterval = 0.5
+    /// Before a spring-load the drop highlight goes off and on twice, the way
+    /// Finder warns that the folder is about to open. The blink starts
+    /// `springBlinkLead` before the folder opens, so the wait stays
+    /// `springLoadDelay`.
+    fileprivate var springBlinkSteps: [DispatchWorkItem] = []
+    fileprivate static let springBlinkLead: TimeInterval = 0.15
 
     // MARK: Boilerplate
 
@@ -230,6 +236,7 @@ extension DraggableNSView /* Drop Target */ {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let (urls, dest) = acceptableDrop(sender) else { return false }
         let op = FileDropHelper.preferredOperation(sources: urls, dest: dest)
+        cancelSpringLoad()
         isDropTarget = false
         flashDropAccepted()
 
@@ -287,14 +294,30 @@ extension DraggableNSView /* Drop Target */ {
     private func scheduleSpringLoad() {
         cancelSpringLoad()
         guard fileItem?.isDirectory == true, onSpringLoad != nil else { return }
-        let task = DispatchWorkItem { [weak self] in self?.onSpringLoad?() }
+        let task = DispatchWorkItem { [weak self] in self?.springOpen() }
         springLoadTimer = task
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.springLoadDelay, execute: task)
+
+        // Off, on, off, on: lit again just before the folder opens.
+        let start = Self.springLoadDelay - Self.springBlinkLead
+        let step = Self.springBlinkLead / 4
+        for (i, lit) in [false, true, false, true].enumerated() {
+            let blink = DispatchWorkItem { [weak self] in self?.isDropTarget = lit }
+            springBlinkSteps.append(blink)
+            DispatchQueue.main.asyncAfter(deadline: .now() + start + Double(i) * step, execute: blink)
+        }
+    }
+
+    private func springOpen() {
+        springBlinkSteps = []
+        onSpringLoad?()
     }
 
     private func cancelSpringLoad() {
         springLoadTimer?.cancel()
         springLoadTimer = nil
+        springBlinkSteps.forEach { $0.cancel() }
+        springBlinkSteps = []
     }
 }
 
