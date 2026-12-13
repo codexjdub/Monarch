@@ -129,6 +129,7 @@ class StatusItemController: NSObject {
         ])
         overlay.onDrop = { [weak self] urls in
             guard let self else { return }
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
             var changed = false
             for url in urls {
                 if self.store.add(url) { changed = true }

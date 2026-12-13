@@ -239,6 +239,7 @@ extension DraggableNSView /* Drop Target */ {
         cancelSpringLoad()
         isDropTarget = false
         flashDropAccepted()
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
 
         // Run copy/move work off-main so large or cross-volume drops don't
         // freeze the popover. The drag system needs a synchronous Bool here,
@@ -310,6 +311,7 @@ extension DraggableNSView /* Drop Target */ {
 
     private func springOpen() {
         springBlinkSteps = []
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         onSpringLoad?()
     }
 
