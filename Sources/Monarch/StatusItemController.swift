@@ -83,8 +83,9 @@ class StatusItemController: NSObject {
     ///
     /// Runs one turn later so AppKit's own close, when it works, has already
     /// started — `popoverClosing` then skips this. `performClose` goes
-    /// through `popoverShouldClose`, so the mid-drag and pointer-over-a-peek
-    /// guards apply exactly as they do to AppKit's close.
+    /// through `popoverShouldClose`, so the mid-drag guard applies; the
+    /// pointer-over-a-peek guard doesn't, as it's for clicks
+    /// (`allowsClose`).
     private func closePopoverAfterDeactivation() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.popover.isShown, !self.popoverClosing,
@@ -107,7 +108,8 @@ class StatusItemController: NSObject {
     }
 
     /// Monarch's own closes. Still asks `popoverShouldClose`, so the drag
-    /// and peek guards apply; only the Quick Look one is skipped.
+    /// guard applies; the peek and Quick Look guards, which are for AppKit's
+    /// own close, don't (`allowsClose`).
     private func closePopover() {
         closingOnPurpose = true
         defer { closingOnPurpose = false }
@@ -733,13 +735,33 @@ class StatusItemController: NSObject {
 
 extension StatusItemController: NSPopoverDelegate {
     func popoverShouldClose(_ popover: NSPopover) -> Bool {
-        // Don't close while a cross-app drag is in flight.
-        if model.externalDragActive { return false }
-        // Don't close if the click landed inside a peek window.
         let mouse = NSEvent.mouseLocation
-        for win in NSApp.windows where win is PeekNSWindow && win.isVisible {
-            if win.frame.contains(mouse) { return false }
-        }
+        let quickLook = QuickLookManager.shared
+        return StatusItemController.allowsClose(
+            dragActive: model.externalDragActive,
+            onPurpose: closingOnPurpose,
+            pointerInPeek: NSApp.windows.contains {
+                $0 is PeekNSWindow && $0.isVisible && $0.frame.contains(mouse)
+            },
+            quickLookUp: quickLook.isOpen || quickLook.isPanel(NSApp.keyWindow),
+            appActive: NSApp.isActive,
+            quickLookJustOpened: quickLook.justOpened)
+    }
+
+    /// Whether the popover may close. `onPurpose` is Monarch's own close
+    /// (`closePopover`: the icon, Open, the `didResignActive` backstop, the
+    /// Quick Look fallback); otherwise it's AppKit's transient close.
+    nonisolated static func allowsClose(dragActive: Bool, onPurpose: Bool, pointerInPeek: Bool,
+                                        quickLookUp: Bool, appActive: Bool,
+                                        quickLookJustOpened: Bool) -> Bool {
+        // Never while a cross-app drag is in flight.
+        if dragActive { return false }
+        // A click inside a peek, which the transient popover counts as
+        // outside. Only AppKit's close: none of Monarch's is a click there,
+        // and refusing them left the popover over another app whenever the
+        // pointer rested on a peek (⌘Tab; the Quick Look fallback after
+        // Space on a peek row). Open closes the peeks before the popover.
+        if pointerInPeek, !onPurpose { return false }
         // Quick Look follows the highlight, so the popover stays while its
         // panel is up and Monarch is in front. Opening the panel gives it
         // the keyboard, which AppKit counts as leaving the popover, and a
@@ -747,12 +769,7 @@ extension StatusItemController: NSPopoverDelegate {
         // to another app for a moment (`QuickLookManager.settleTime`), which
         // counts as in front. Switching to another app still closes the
         // popover, through the `didResignActive` backstop.
-        let quickLook = QuickLookManager.shared
-        if !closingOnPurpose,
-           quickLook.isOpen || quickLook.isPanel(NSApp.keyWindow),
-           NSApp.isActive || quickLook.justOpened {
-            return false
-        }
+        if !onPurpose, quickLookUp, appActive || quickLookJustOpened { return false }
         return true
     }
 

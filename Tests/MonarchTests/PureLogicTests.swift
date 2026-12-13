@@ -348,4 +348,29 @@ final class PureLogicTests: XCTestCase {
                        "filtered out of the peek: found at level 0")
         XCTAssertNil(anchor(0, [[(0, alpha)], [(0, other)]]), "gone everywhere: the highlight stays")
     }
+
+    /// When the popover may close. The pointer-over-a-peek guard once
+    /// refused Monarch's own closes too, leaving the popover over another
+    /// app after ⌘Tab with the pointer resting on a peek.
+    func testPopoverCloseRule() {
+        func allows(drag: Bool = false, purpose: Bool = false, peek: Bool = false,
+                    quickLook: Bool = false, active: Bool = true, justOpened: Bool = false) -> Bool {
+            StatusItemController.allowsClose(dragActive: drag, onPurpose: purpose, pointerInPeek: peek,
+                                             quickLookUp: quickLook, appActive: active,
+                                             quickLookJustOpened: justOpened)
+        }
+        XCTAssertTrue(allows(), "a click outside")
+        XCTAssertFalse(allows(peek: true), "a click inside a peek")
+        XCTAssertTrue(allows(purpose: true, peek: true, active: false),
+                      "the backstop after ⌘Tab, pointer resting on a peek")
+        XCTAssertTrue(allows(purpose: true, peek: true, quickLook: true, active: false),
+                      "the Quick Look fallback after Space on a peek row")
+        XCTAssertFalse(allows(drag: true), "never mid-drag")
+        XCTAssertFalse(allows(drag: true, purpose: true, active: false), "not even Monarch's own close")
+        XCTAssertFalse(allows(quickLook: true), "the panel taking the keyboard")
+        XCTAssertFalse(allows(quickLook: true, active: false, justOpened: true),
+                       "the front handed away just after the panel opened")
+        XCTAssertTrue(allows(quickLook: true, active: false), "another app, after the settle time")
+        XCTAssertTrue(allows(purpose: true, quickLook: true), "Monarch's own close with the panel up")
+    }
 }

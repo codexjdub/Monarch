@@ -726,6 +726,21 @@ def check_open(d, c):
         after = [t for t in items[idx + 1:] if t] if idx >= 0 else []   # skip separators
         c.ok("it sits right above Quit", bool(after) and after[0].startswith("Quit"), str(items))
     d.close_all()
+    # Switching apps with the pointer resting on a peek, as ⌘Tab does. The
+    # peek guard, meant for clicks inside a peek, used to refuse this close
+    # and leave the popover over the other app (found 2026-12-13).
+    d.open_popover()
+    _, peek = d.hover_row("Alpha", within=d.popover()["frame"])
+    if peek:
+        d.move("old-file.txt", within=peek["frame"])
+        time.sleep(0.4)
+        try:
+            c.ok("switching apps with the pointer resting on a peek closes the popover", d.switch_away())
+        except Skip as e:
+            c.skip("switching apps with the pointer resting on a peek closes the popover", str(e))
+    else:
+        c.skip("switching apps with the pointer resting on a peek closes the popover", "no peek opened")
+    d.close_all()
 
 
 @check(2, "Folder peeks")
