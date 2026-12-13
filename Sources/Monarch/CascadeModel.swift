@@ -464,8 +464,8 @@ final class CascadeModel: ObservableObject {
         frequentStore.onChanged = { [weak self] in
             self?.rebuildLevel0()
         }
-        FileActions.onCopied = { [weak self] urls, paths in
-            self?.noteCopied(urls, paths: paths)
+        FileActions.onCopied = { [weak self] urls, kind in
+            self?.noteCopied(urls, kind: kind)
         }
         frequentSectionObserver = UserDefaults.standard.observe(
             \.showFrequentSection, options: [.new]
@@ -744,14 +744,14 @@ final class CascadeModel: ObservableObject {
 
     /// Confirms a copy in the footer of the list that shows the copied items:
     /// the deepest level holding the first one.
-    private func noteCopied(_ urls: [URL], paths: Bool) {
+    private func noteCopied(_ urls: [URL], kind: FileActions.CopyKind) {
         guard let first = urls.first,
               let level = levels.indices.reversed().first(where: { l in
                   levels[l].items.contains { $0.url == first }
               }) else { return }
         let name = levels[level].items.first { $0.url == first }?.displayName ?? first.lastPathComponent
         let notice = FooterNotice(level: level,
-                                  text: FooterNotice.copiedText(firstName: name, count: urls.count, paths: paths))
+                                  text: FooterNotice.copiedText(firstName: name, count: urls.count, kind: kind))
         footerNotice = notice
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: CascadeModel.footerNoticeDuration)

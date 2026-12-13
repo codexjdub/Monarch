@@ -630,14 +630,12 @@ extension DraggableNSView /* Actions */ {
 
     @objc private func copyName() {
         guard let url = fileItem?.url else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url.lastPathComponent, forType: .string)
+        FileActions.copyName(url)
     }
 
     @objc private func copyDimensions() {
-        guard let dims = fileItem?.imageDimensions else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(dims, forType: .string)
+        guard let item = fileItem, let dims = item.imageDimensions else { return }
+        FileActions.copyDimensions(dims, of: item.url)
     }
 
     @objc private func togglePin() {

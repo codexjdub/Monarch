@@ -67,10 +67,13 @@ final class RowTextTests: XCTestCase {
 
     func testCopiedTextSaysWhatWasCopied() {
         typealias Notice = CascadeModel.FooterNotice
-        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 1, paths: false), "Copied report.pdf")
-        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 3, paths: false), "Copied 3 items")
-        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 1, paths: true), "Copied path")
-        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 3, paths: true), "Copied 3 paths")
+        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 1, kind: .files), "Copied report.pdf")
+        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 3, kind: .files), "Copied 3 items")
+        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 1, kind: .paths), "Copied path")
+        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 3, kind: .paths), "Copied 3 paths")
+        XCTAssertEqual(Notice.copiedText(firstName: "report.pdf", count: 1, kind: .name), "Copied name")
+        XCTAssertEqual(Notice.copiedText(firstName: "beach.jpg", count: 1, kind: .dimensions("1920 × 1080")),
+                       "Copied 1920 × 1080")
     }
 
     /// A repeated copy must not be cleared by the previous notice's timer.

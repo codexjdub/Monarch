@@ -101,12 +101,12 @@ extension CascadeModel {
         let text: String
         let id = UUID()
 
-        static func copiedText(firstName: String, count: Int, paths: Bool) -> String {
-            switch (paths, count) {
-            case (false, 1): return "Copied \(firstName)"
-            case (false, _): return "Copied \(count) items"
-            case (true, 1):  return "Copied path"
-            case (true, _):  return "Copied \(count) paths"
+        static func copiedText(firstName: String, count: Int, kind: FileActions.CopyKind) -> String {
+            switch kind {
+            case .files: return count == 1 ? "Copied \(firstName)" : "Copied \(count) items"
+            case .paths: return count == 1 ? "Copied path" : "Copied \(count) paths"
+            case .name: return "Copied name"
+            case .dimensions(let size): return "Copied \(size)"
             }
         }
     }

@@ -8,17 +8,23 @@ import AppKit
 
 @MainActor
 enum FileActions {
-    /// Called after `copy` or `copyPaths` fills the pasteboard, with the URLs
-    /// and whether paths were copied. The model shows the footer's "Copied"
+    /// What a copy put on the pasteboard, for the footer's confirmation.
+    enum CopyKind: Equatable {
+        case files, paths, name
+        case dimensions(String)
+    }
+
+    /// Called after a copy fills the pasteboard, with the URLs it was about
+    /// and what was copied. The model shows the footer's "Copied"
     /// confirmation from it.
-    static var onCopied: (@MainActor (_ urls: [URL], _ paths: Bool) -> Void)?
+    static var onCopied: (@MainActor (_ urls: [URL], _ kind: CopyKind) -> Void)?
 
     static func copy(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects(urls.map { $0 as NSURL })
-        onCopied?(urls, false)
+        onCopied?(urls, .files)
     }
 
     /// Newline-separated, so a multi-selection pastes one path per line.
@@ -26,7 +32,21 @@ enum FileActions {
         guard !urls.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
-        onCopied?(urls, true)
+        onCopied?(urls, .paths)
+    }
+
+    /// The item's real file name, as text.
+    static func copyName(_ url: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.lastPathComponent, forType: .string)
+        onCopied?([url], .name)
+    }
+
+    /// An image's pixel size as text, such as "1920 × 1080".
+    static func copyDimensions(_ dimensions: String, of url: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(dimensions, forType: .string)
+        onCopied?([url], .dimensions(dimensions))
     }
 
     static func showInFinder(_ url: URL) {
