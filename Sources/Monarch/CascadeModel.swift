@@ -156,6 +156,30 @@ final class CascadeModel: ObservableObject {
     private var pendingOpen:  DispatchWorkItem?
     private var pendingClose: DispatchWorkItem?
     private var pendingHoverTarget: PendingHoverTarget?
+    private var pendingQuickLookFollow: DispatchWorkItem?
+
+    /// An open Quick Look panel follows the pointer only once it rests on a
+    /// row as long as a peek waits to open, so rows crossed on the way to the
+    /// panel don't switch it. Keys switch it at once (StatusItemController).
+    /// Only rows the pointer lands on count: the highlight moves Monarch makes
+    /// itself, such as back to the parent folder when the pointer leaves a
+    /// peek, must not switch it.
+    private func scheduleQuickLookFollow(level: Int, index: Int, url: URL) {
+        pendingQuickLookFollow?.cancel()
+        pendingQuickLookFollow = nil
+        guard QuickLookManager.shared.followsHighlight else { return }
+        let task = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingQuickLookFollow = nil
+            guard self.focus.level == level, self.focus.index == index,
+                  self.levels.indices.contains(level),
+                  self.levels[level].items.indices.contains(index),
+                  self.levels[level].items[index].url == url else { return }
+            QuickLookManager.shared.follow(url)
+        }
+        pendingQuickLookFollow = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + CascadeModel.mouseOpenDelay, execute: task)
+    }
 
     private func cancelPendingOpen() {
         pendingOpen?.cancel()
@@ -344,7 +368,8 @@ final class CascadeModel: ObservableObject {
             keyReturn()
             return .handled
         case .quickLookFocused:
-            guard let item = focusedVisibleItem(), !item.isDirectory else { return .handled }
+            // Folders too: Quick Look shows them as Finder does.
+            guard let item = focusedVisibleItem(), item.exists else { return .handled }
             return .quickLook(item.url)
         case .escape:
             if hasSelection {
@@ -793,6 +818,7 @@ final class CascadeModel: ObservableObject {
 
         focus = Focus(level: level, index: index)
         cancelPendingOpen()
+        scheduleQuickLookFollow(level: level, index: index, url: item.url)
 
         // Broken root shortcut → no peek, just trim any deeper stale window.
         if level == 0, item.role == .rootShortcut, !item.exists {

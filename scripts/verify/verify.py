@@ -315,7 +315,47 @@ class Driver:
 
     # Input -----------------------------------------------------------
     def front(self):
-        return self.h("frontmost").get("bundleID")
+        """The app keys go to. Accessibility can't say while Quick Look's
+        panel has the keyboard (its view runs in another process), so then
+        LaunchServices is asked."""
+        b = self.h("frontmost").get("bundleID")
+        if b:
+            return b
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
+        if not asn:
+            return None
+        info = subprocess.run(["lsappinfo", "info", "-only", "bundleid", asn],
+                              capture_output=True, text=True).stdout
+        m = re.search(r'(?:bundleID|"CFBundleIdentifier")="([^"]+)"', info)
+        return m.group(1) if m else None
+
+    def ql_panel(self):
+        """The copy's Quick Look panel, if it's on screen. It floats (layer 9)
+        while Monarch is in front and drops to an ordinary window when
+        another app takes the front, so it's found by its title."""
+        el = self.find(role="AXWindow", text="Quick Look")
+        if not el or "frame" not in el:
+            return None
+        return {"frame": el["frame"]}
+
+    def ql_shows(self, timeout=1.5):
+        """The name in the Quick Look panel's title bar: what it's showing."""
+        until = time.time() + timeout
+        while True:
+            panel = self.ql_panel()
+            if panel:
+                f = panel["frame"]
+                el = self.find(role="AXStaticText", within=[f[0], f[1], f[2], 40])
+                if not el:
+                    # A folder: no title bar. Its name, kind and item count
+                    # sit beside its icon, in one text.
+                    el = self.find(role="AXStaticText", within=f)
+                name = el and (el.get("value") or el.get("title"))
+                if name:
+                    return name
+            if time.time() > until:
+                return None
+            time.sleep(0.1)
 
     def key(self, code, *mods, app=COPY_ID):
         """Keys go to the frontmost app, so they're only sent while the test
@@ -459,9 +499,13 @@ class Driver:
 
     def close_all(self):
         """Back to a known state: no menu, no alert, no peek, popover closed."""
+        if self.ql_panel() and not self.popover() and self.front() != COPY_ID:
+            # Quick Look's panel outlives the popover when another app takes
+            # the front. With the popover open again, Esc reaches it.
+            self.open_popover()
         for _ in range(6):
             menu = self.menu_open()
-            if not self.popover() and not self.peeks() and not menu:
+            if not self.popover() and not self.peeks() and not menu and not self.ql_panel():
                 break
             if menu:
                 # One of the copy's menus is tracking: it takes every key,
@@ -486,8 +530,12 @@ class Driver:
         Opens a Finder window of a fixture folder in the background, clicks
         an empty spot in it that nothing covers, then closes it again.
         True once the popover and its peeks have closed."""
+        # Extra, whose window Finder puts where it was last time: clear of
+        # Monarch and, so far, in front of everything else. A new folder's
+        # window lands at Finder's default spot, behind the user's windows.
+        folder = p("Extra")
         before = {w["number"] for w in finder_windows(self)}
-        subprocess.run(["open", "-g", p("Extra")], check=True)
+        subprocess.run(["open", "-g", folder], check=True)
         new = new_finder_windows(self, before, timeout=4.0)
         if not new:
             raise Skip("no Finder window to click on (Finder didn't open one)")
@@ -495,6 +543,11 @@ class Driver:
         try:
             pt = self.uncovered_point(mine)
             if pt is None:
+                # Bring it to the front, so ⌘W below can close it.
+                subprocess.run(["open", folder], check=True)
+                until = time.time() + 3
+                while time.time() < until and self.front() != "com.apple.finder":
+                    time.sleep(0.2)
                 raise Skip("the Finder window opened for \"click outside\" is covered")
             self.travel(*pt, 200)
             self.h("click", x=pt[0], y=pt[1])
@@ -502,11 +555,35 @@ class Driver:
         finally:
             close_new_finder_windows(self, [{"number": mine}])
 
+    def switch_away(self):
+        """Switches to another app the way ⌘Tab does: opens a fresh folder in
+        Finder, in front, then closes that window again. For when no click
+        can be placed: a Finder window opened in the background can land
+        behind the user's own windows. True once the popover and its peeks
+        have closed."""
+        folder = p("Outside", str(time.time_ns()))
+        os.makedirs(folder)
+        before = {w["number"] for w in finder_windows(self)}
+        subprocess.run(["open", folder], check=True)
+        new = new_finder_windows(self, before, timeout=4.0)
+        if not new:
+            raise Skip("Finder didn't open a window to switch to")
+        try:
+            until = time.time() + 2.5
+            while time.time() < until and (self.popover() or self.peeks()):
+                time.sleep(0.1)
+            return not self.popover() and not self.peeks()
+        finally:
+            close_new_finder_windows(self, new[:1])
+
     def uncovered_point(self, number):
         """An empty spot in window `number`: below its toolbar, right of its
         sidebar, above its bottom bar, and under no other window."""
+        # The Dock and Notification Center each keep a full-screen,
+        # click-through window above every app (Notification Center's while
+        # a notification shows).
         wins = [w for w in self.h("windows", owners=["*"])["windows"]
-                if not (w["owner"] == "Dock" and w["frame"] == self.screen["frame"])]
+                if not (w["owner"] in ("Dock", "Notification Center") and w["frame"] == self.screen["frame"])]
         idx = next((i for i, w in enumerate(wins) if w["number"] == number), None)
         if idx is None:
             return None
@@ -844,7 +921,9 @@ def check_keyboard(d, c):
     time.sleep(0.4)
     c.ok("→ into a folder, then ↑/↓ there keep its peek open", n == 2 and len(d.peeks()) == 2, f"{n} → {len(d.peeks())}")
 
-    # Space: Quick Look, on a file (a folder gets no panel yet).
+    # Quick Look follows the highlight: Space opens it and the popover
+    # stays; ↑/↓ switch it; ←/→ are the panel's; Esc and Space close only
+    # the panel; the pointer switches it only once it rests on a row.
     d.close_all()
     d.open_popover()
     d.park()
@@ -856,15 +935,92 @@ def check_keyboard(d, c):
             break
         d.key(DOWN)
     d.wait(text="Copied ", contains=True, gone=True, timeout=2.0)
-    before = {w["number"] for w in d.h("windows")["windows"]}
     d.key(SPACE)
-    time.sleep(1.2)
-    new = [w for w in d.h("windows")["windows"] if w["number"] not in before and w["frame"][3] > 100]
-    c.ok("Space on a file opens Quick Look", bool(new))
+    shown = d.ql_shows()
+    c.ok("Space on a file opens Quick Look on it", shown == "alpha-one.txt", str(shown))
+    if not shown:
+        return
+    c.ok("…and the popover and its peek stay open", bool(d.popover()) and len(d.peeks()) == 1,
+         f"popover {bool(d.popover())}, {len(d.peeks())} peeks")
+    d.key(DOWN)
+    shown = d.ql_shows()
+    c.ok("↓ with the panel open switches it to the next row", shown not in (None, "alpha-one.txt"), str(shown))
+    d.key(UP)
+    time.sleep(0.3)
+    shown = d.ql_shows()
+    c.ok("↑ switches it back", shown == "alpha-one.txt", str(shown))
+    d.key(RIGHT)
+    time.sleep(0.6)
+    c.ok("→ with the panel open opens no preview behind it", len(d.peeks()) == 1, f"{len(d.peeks())} peeks")
+    d.key(LEFT)
+    time.sleep(0.6)
+    c.ok("← with the panel open closes no peek behind it", len(d.peeks()) == 1, f"{len(d.peeks())} peeks")
     d.key(ESC)
-    time.sleep(0.5)
-    after = {w["number"] for w in d.h("windows")["windows"]}
-    c.ok("Esc closes it", not any(w["number"] in after for w in new))
+    time.sleep(0.6)
+    c.ok("Esc closes only the panel", not d.ql_panel() and bool(d.popover()) and len(d.peeks()) == 1,
+         f"panel {bool(d.ql_panel())}, popover {bool(d.popover())}, {len(d.peeks())} peeks")
+    d.key(SPACE)
+    shown = d.ql_shows()
+    d.key(SPACE)
+    time.sleep(0.6)
+    c.ok("Space opens it again from the popover, and Space closes only the panel",
+         shown == "alpha-one.txt" and not d.ql_panel() and bool(d.popover()),
+         f"showed {shown}, panel {bool(d.ql_panel())}, popover {bool(d.popover())}")
+
+    # A folder.
+    d.key(LEFT)
+    time.sleep(0.4)
+    d.key(SPACE)
+    shown = d.ql_shows()
+    c.ok("Space on a folder opens Quick Look on it, as Finder shows one (name, item count)",
+         bool(shown) and shown.startswith("Alpha") and " items" in shown, str(shown))
+    c.manual("a folder in Quick Look looks as it does in Finder (icon, name, item count)", "visual")
+    # Another app: the popover closes, as it always did, and the panel
+    # with it.
+    try:
+        closed = d.switch_away()
+        c.ok("switching to another app with the panel open closes the popover", closed)
+        c.ok("…and the panel with it", not d.ql_panel())
+    except Skip as e:
+        c.skip("switching to another app with the panel open closes the popover", str(e))
+
+    # The pointer.
+    d.close_all()
+    pop = d.open_popover()["frame"]
+    d.park()
+    d.key(DOWN)
+    d.key(RIGHT)
+    time.sleep(0.7)
+    peek = d.peeks()[-1]["frame"] if d.peeks() else None
+    for _ in range(12):
+        if d.highlighted() == "alpha-one.txt":
+            break
+        d.key(DOWN)
+    d.wait(text="Copied ", contains=True, gone=True, timeout=2.0)
+    d.key(SPACE)
+    if d.ql_shows() != "alpha-one.txt" or not peek:
+        c.skip("the panel follows a resting pointer", "couldn't open Quick Look on alpha-one.txt")
+        return
+    d.move("report.txt", within=peek)
+    time.sleep(0.8)
+    shown = d.ql_shows()
+    c.ok("resting the pointer on a row switches the panel to it", shown == "report.txt", str(shown))
+    # Straight to the panel, diagonally across the rows below report.txt,
+    # as a hand does: none of them may take the panel, nor the folder the
+    # highlight returns to when the pointer leaves the peek.
+    panel = d.ql_panel()["frame"]
+    d.h("move", x=panel[0] + panel[2] // 2, y=panel[1] + panel[3] // 2, ms=150)
+    time.sleep(1.2)
+    shown = d.ql_shows()
+    c.ok("sweeping across rows to the panel leaves it on report.txt", shown == "report.txt", str(shown))
+    c.ok("…and the popover stays open", bool(d.popover()))
+    peeks_left = len(d.peeks())
+    d.click(x=panel[0] + panel[2] // 2, y=panel[1] + panel[3] // 2)
+    time.sleep(0.8)
+    c.ok("a click in the panel keeps the popover open", bool(d.popover()) and bool(d.ql_panel()),
+         f"popover {bool(d.popover())}, panel {bool(d.ql_panel())}, peeks {peeks_left} → {len(d.peeks())}")
+    trace(f"QL: peeks after the pointer moved onto the panel: {peeks_left}")
+    d.close_all()
 
     # Pointer resting on a row.
     d.close_all()
@@ -1034,7 +1190,7 @@ def check_drag(d, c):
     d.h("release")
     time.sleep(0.6)
     c.manual("the blink before a spring-load, the trackpad tick", "visual / touch")
-    c.manual("a drag that starts in Finder (peek stays open crossing windows; click outside closes both)",
+    c.manual("a drag that starts in Finder (its spring-opened peek stays open crossing windows; click outside closes both)",
              "needs Finder, which MonarchVerify doesn't read")
 
 
@@ -1379,7 +1535,6 @@ def check_row_keys(d, c):
     c.ok("in a peek's filter, ⌘⌫ clears the filter", d.find("one", within=d.peeks()[0]["frame"]) is None)
     c.ok("…and the file stays", os.path.exists(p("Alpha", "alpha-one.txt")))
     d.close_all()
-    c.manual("⌘C / ⌘⌫ in a Preferences field edit the field", "not automated yet")
     c.manual("pasting ⌘C'd files into a Finder window", "the clipboard check above covers what's copied")
 
 

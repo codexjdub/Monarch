@@ -23,6 +23,12 @@ class StatusItemController: NSObject {
     /// True from `popoverWillClose` to `popoverDidClose` — the close
     /// animation, during which `popover.isShown` still reads true.
     private var popoverClosing = false
+    /// Set while Monarch closes the popover itself (icon, hotkey, opening a
+    /// file, Add Shortcut, the switch-apps backstop), so the Quick Look
+    /// guard in `popoverShouldClose` refuses only AppKit's own close.
+    private var closingOnPurpose = false
+    /// Set only by `quickLookOpened`'s fallback: see `popoverWillClose`.
+    private var keepQuickLookOnClose = false
     /// Puts the Monarch icon back after the drop checkmark (`flashAddedCheckmark`).
     private var iconRestoreTask: Task<Void, Never>?
 
@@ -35,7 +41,7 @@ class StatusItemController: NSObject {
         super.init()
         dismissRef = { [weak self] in
             self?.model.closeAll()
-            self?.popover.performClose(nil)
+            self?.closePopover()
         }
 
         // Wire "Remove from Monarch" directly — no NotificationCenter needed.
@@ -56,6 +62,8 @@ class StatusItemController: NSObject {
         ) { [weak self] _, _ in
             DispatchQueue.main.async { self?.applyAppearance() }
         }
+
+        QuickLookManager.shared.onOpen = { [weak self] in self?.quickLookOpened() }
 
         resignActiveObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
@@ -81,8 +89,29 @@ class StatusItemController: NSObject {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.popover.isShown, !self.popoverClosing,
                   !NSApp.isActive else { return }
-            self.popover.performClose(nil)
+            self.closePopover()
         }
+    }
+
+    /// See `QuickLookManager.settleTime`: if Monarch didn't get the front
+    /// back after opening the panel, close the popover, as Quick Look
+    /// always used to.
+    private func quickLookOpened() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + QuickLookManager.settleTime) { [weak self] in
+            guard let self, self.popover.isShown, !self.popoverClosing,
+                  !NSApp.isActive else { return }
+            self.keepQuickLookOnClose = true
+            defer { self.keepQuickLookOnClose = false }
+            self.closePopover()
+        }
+    }
+
+    /// Monarch's own closes. Still asks `popoverShouldClose`, so the drag
+    /// and peek guards apply; only the Quick Look one is skipped.
+    private func closePopover() {
+        closingOnPurpose = true
+        defer { closingOnPurpose = false }
+        popover.performClose(nil)
     }
 
     private func setupHotkey() {
@@ -306,6 +335,28 @@ class StatusItemController: NSObject {
                 return nil
             }
 
+            // While Quick Look is open, Esc closes it alone and ↑/↓ move the
+            // highlight it follows. Typed into the panel, Space closes it too
+            // and every other key is the panel's: ←/→ used to move between
+            // levels hidden behind it, and Esc closed the popover and left
+            // the panel up.
+            let quickLook = QuickLookManager.shared
+            let inPanel = quickLook.isPanel(event.window)
+            if quickLook.isOpen, inPanel || event.window === self.popoverWindow {
+                switch QuickLookManager.keyAction(keyCode: event.keyCode,
+                                                  modifiers: event.modifierFlags) {
+                case .close where inPanel || event.keyCode == 53:
+                    quickLook.close()
+                    return nil
+                case .moveUp where inPanel && quickLook.followsHighlight:
+                    return self.handleKeyIntent(.moveUp) ? nil : event
+                case .moveDown where inPanel && quickLook.followsHighlight:
+                    return self.handleKeyIntent(.moveDown) ? nil : event
+                default:
+                    if inPanel { return event }
+                }
+            }
+
             let textFieldActive = self.isPopoverTextFieldActive
             if let intent = self.keyIntent(for: event, popoverTextFieldActive: textFieldActive) {
                 return self.handleKeyIntent(intent) ? nil : event
@@ -429,9 +480,14 @@ class StatusItemController: NSObject {
     private func handleKeyIntent(_ intent: CascadeModel.KeyIntent) -> Bool {
         switch model.handleKeyIntent(intent) {
         case .handled:
+            // Quick Look follows the highlight however a key moved it.
+            if QuickLookManager.shared.followsHighlight,
+               let item = model.focusedVisibleItem() {
+                QuickLookManager.shared.follow(item.url)
+            }
             return true
         case .quickLook(let url):
-            QuickLookManager.shared.show(urls: [url])
+            QuickLookManager.shared.toggle(url)
             return true
         case .unhandled:
             return false
@@ -523,7 +579,7 @@ class StatusItemController: NSObject {
 
     func togglePopover() {
         if popover.isShown {
-            popover.performClose(nil)
+            closePopover()
         } else {
             openPopover()
         }
@@ -611,7 +667,7 @@ class StatusItemController: NSObject {
     }
 
     @objc private func addShortcutAction() {
-        popover.performClose(nil)
+        closePopover()
         let panel = NSOpenPanel()
         panel.title = "Add to Monarch"
         panel.canChooseFiles = true
@@ -668,11 +724,32 @@ extension StatusItemController: NSPopoverDelegate {
         for win in NSApp.windows where win is PeekNSWindow && win.isVisible {
             if win.frame.contains(mouse) { return false }
         }
+        // Quick Look follows the highlight, so the popover stays while its
+        // panel is up and Monarch is in front. Opening the panel gives it
+        // the keyboard, which AppKit counts as leaving the popover, and a
+        // click in the panel is using it. Opening it can also hand the front
+        // to another app for a moment (`QuickLookManager.settleTime`), which
+        // counts as in front. Switching to another app still closes the
+        // popover, through the `didResignActive` backstop.
+        let quickLook = QuickLookManager.shared
+        if !closingOnPurpose,
+           quickLook.isOpen || quickLook.isPanel(NSApp.keyWindow),
+           NSApp.isActive || quickLook.justOpened {
+            return false
+        }
         return true
     }
 
     func popoverWillClose(_ notification: Notification) {
         popoverClosing = true
+        // Quick Look closes with the popover. Left up, it sank behind the
+        // next app and came back on top with the keyboard the next time
+        // Monarch opened, taking ⌘C and the other row keys. Not when
+        // Monarch couldn't keep the front after opening it: closing both
+        // would make Quick Look vanish just after Space.
+        if !keepQuickLookOnClose {
+            QuickLookManager.shared.close()
+        }
         cancelHoverOpen()
         popoverPostOpenTask?.cancel()
         popoverPostOpenTask = nil

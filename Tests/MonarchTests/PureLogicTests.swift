@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Monarch
 
@@ -298,5 +299,27 @@ final class PureLogicTests: XCTestCase {
 
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
         XCTAssertNil(load(dir).readFailure, "a readable folder reports no failure")
+    }
+
+    // MARK: - QuickLookManager.keyAction
+
+    /// Keys typed while the Quick Look panel has the keyboard. ←/→ once moved
+    /// between levels hidden behind the panel, and Esc closed the popover
+    /// while leaving the panel up.
+    func testQuickLookKeyAction() {
+        func action(_ code: UInt16, _ mods: NSEvent.ModifierFlags = []) -> QuickLookManager.KeyAction {
+            QuickLookManager.keyAction(keyCode: code, modifiers: mods)
+        }
+        // Arrow events carry .numericPad and .function; those don't count.
+        let arrow: NSEvent.ModifierFlags = [.numericPad, .function]
+        XCTAssertEqual(action(126, arrow), .moveUp)
+        XCTAssertEqual(action(125, arrow), .moveDown)
+        XCTAssertEqual(action(49), .close, "Space closes the panel")
+        XCTAssertEqual(action(53), .close, "Esc closes the panel, not the popover")
+        XCTAssertEqual(action(123, arrow), .passThrough, "← stays with the panel")
+        XCTAssertEqual(action(124, arrow), .passThrough, "→ stays with the panel")
+        XCTAssertEqual(action(125, arrow.union(.command)), .passThrough, "⌘↓ is the panel's")
+        XCTAssertEqual(action(125, arrow.union(.shift)), .passThrough)
+        XCTAssertEqual(action(0), .passThrough, "a letter is the panel's")
     }
 }

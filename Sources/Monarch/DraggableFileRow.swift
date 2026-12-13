@@ -403,16 +403,10 @@ extension DraggableNSView /* Context Menu */ {
         let openTitle = urlsToAct.count > 1 ? "Open \(urlsToAct.count) Items" : "Open"
         menu.addItem(withTitle: openTitle, action: #selector(openFiles), keyEquivalent: "").target = self
 
-        if includeQuickLook {
-            let previewableCount = urlsToAct.filter { !isDirectoryURL($0) }.count
-            if previewableCount == 1, urlsToAct.count == 1, !item.isDirectory {
-                menu.addItem(withTitle: "Quick Look", action: #selector(showQuickLook), keyEquivalent: " ").target = self
-            } else if previewableCount > 0, urlsToAct.count > 1 {
-                let title = previewableCount == urlsToAct.count
-                    ? "Quick Look \(urlsToAct.count) Items"
-                    : "Quick Look \(previewableCount) Files"
-                menu.addItem(withTitle: title, action: #selector(showQuickLook), keyEquivalent: " ").target = self
-            }
+        // Folders too, as Space does: Quick Look shows them as Finder does.
+        if includeQuickLook, urlsToAct.count > 1 || item.exists {
+            let title = urlsToAct.count > 1 ? "Quick Look \(urlsToAct.count) Items" : "Quick Look"
+            menu.addItem(withTitle: title, action: #selector(showQuickLook), keyEquivalent: " ").target = self
         }
 
         guard includeFinderAndAppActions, urlsToAct.count == 1 else { return }
@@ -557,14 +551,6 @@ extension DraggableNSView /* Context Menu */ {
         }
         return menu
     }
-
-    private func isDirectoryURL(_ url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            return isDirectory.boolValue
-        }
-        return url.hasDirectoryPath
-    }
 }
 
 // MARK: - Context menu actions
@@ -597,7 +583,7 @@ extension DraggableNSView /* Actions */ {
     }
 
     @objc private func showQuickLook() {
-        let urls = currentActionURLs().filter { !isDirectoryURL($0) }
+        let urls = currentActionURLs()
         guard !urls.isEmpty else { return }
         QuickLookManager.shared.show(urls: urls)
     }
