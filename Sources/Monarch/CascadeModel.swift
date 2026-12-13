@@ -35,7 +35,8 @@ final class CascadeModel: ObservableObject {
     /// resting pointer fires a synthetic hover (`syncHoverIfInside`) that
     /// would otherwise take the highlight straight back — every arrow key
     /// looked dead whenever the mouse rested on the list (present since
-    /// ed6dd6b, 1.4; found 2026-12-12). Real movement clears it.
+    /// ed6dd6b, 1.4; found 2026-12-12). Real movement clears it, so `nil`
+    /// also means the pointer moved the highlight last (`focusQuickLookItem`).
     private var pointerParkedAt: NSPoint?
     /// `pathIndices[L]` is the row at level L that currently has a child peek open
     /// at level L+1. Used for "on-path" highlighting and for restoring focus when
@@ -162,8 +163,9 @@ final class CascadeModel: ObservableObject {
     /// row as long as a peek waits to open, so rows crossed on the way to the
     /// panel don't switch it. Keys switch it at once (StatusItemController).
     /// Only rows the pointer lands on count: the highlight moves Monarch makes
-    /// itself, such as back to the parent folder when the pointer leaves a
-    /// peek, must not switch it.
+    /// itself must not switch it, and leaving the window cancels the switch
+    /// to the row crossed last (`mouseLeftWindow`). A missing shortcut keeps
+    /// the panel where it was, as Space shows nothing for one.
     private func scheduleQuickLookFollow(level: Int, index: Int, url: URL) {
         pendingQuickLookFollow?.cancel()
         pendingQuickLookFollow = nil
@@ -174,7 +176,8 @@ final class CascadeModel: ObservableObject {
             guard self.focus.level == level, self.focus.index == index,
                   self.levels.indices.contains(level),
                   self.levels[level].items.indices.contains(index),
-                  self.levels[level].items[index].url == url else { return }
+                  self.levels[level].items[index].url == url,
+                  self.levels[level].items[index].exists else { return }
             QuickLookManager.shared.follow(url)
         }
         pendingQuickLookFollow = task
@@ -457,6 +460,35 @@ final class CascadeModel: ObservableObject {
               levels[f.level].items.indices.contains(f.index),
               isIndexVisible(f.index, forLevel: f.level) else { return nil }
         return levels[f.level].items[f.index]
+    }
+
+    /// Puts the highlight on the file Quick Look shows, so the panel's ↑/↓
+    /// step from it (StatusItemController `stepFromQuickLook`). Only when the
+    /// pointer moved the highlight last: after a key moved it onto a row the
+    /// panel didn't follow (a missing shortcut), the next ↓ must go on from
+    /// there, not back to the previewed file and onto that row again.
+    func focusQuickLookItem(_ url: URL) {
+        guard pointerParkedAt == nil else { return }
+        let rows = levels.indices.map { level in
+            visibleIndices(forLevel: level).map { (index: $0, url: levels[level].items[$0].url) }
+        }
+        guard let target = Self.quickLookAnchor(for: url, focusLevel: focus.level, visibleRows: rows),
+              target != focus else { return }
+        setKeyboardFocus(target)
+    }
+
+    /// Where the previewed file is: in the highlighted level when it's
+    /// there, otherwise the deepest level showing it (a Frequent row at
+    /// level 0 can be the same file as a row in an open peek). `nil` once no
+    /// level shows it.
+    nonisolated static func quickLookAnchor(for url: URL, focusLevel: Int,
+                                            visibleRows: [[(index: Int, url: URL)]]) -> Focus? {
+        for level in [focusLevel] + visibleRows.indices.reversed() where visibleRows.indices.contains(level) {
+            if let row = visibleRows[level].first(where: { $0.url == url }) {
+                return Focus(level: level, index: row.index)
+            }
+        }
+        return nil
     }
 
     func setSelectedURLs(_ urls: Set<URL>, forLevel level: Int) {
@@ -892,6 +924,16 @@ final class CascadeModel: ObservableObject {
     func mouseLeftWindow(level: Int) {
         guard !externalDragActive else { return }
         cancelPendingOpen()
+        // With Quick Look open, the pointer leaving is usually on its way to
+        // the panel. Leave the highlight and the peeks where they are: the
+        // peek holding the previewed file used to close under it, and the
+        // panel's ↑/↓ then stepped through the parent level. Only the row
+        // crossed last mustn't take the panel.
+        if QuickLookManager.shared.isOpen {
+            pendingQuickLookFollow?.cancel()
+            pendingQuickLookFollow = nil
+            return
+        }
         if level > 0, let parentIdx = pathIndices[level - 1] {
             focus = Focus(level: level - 1, index: parentIdx)
         } else if level == 0 {

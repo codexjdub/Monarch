@@ -254,6 +254,10 @@ class StatusItemController: NSObject {
     func openPopover() {
         guard let button = statusItem.button else { return }
         cancelHoverOpen()
+        // A panel left up by the Quick Look fallback (`quickLookOpened`)
+        // would come back on top with the keyboard, taking ⌘C and the row
+        // keys from the popover.
+        QuickLookManager.shared.close()
         applyAppearance()
         popover.contentSize = savedPopoverSize
         popoverClosing = false
@@ -349,9 +353,9 @@ class StatusItemController: NSObject {
                     quickLook.close()
                     return nil
                 case .moveUp where inPanel && quickLook.followsHighlight:
-                    return self.handleKeyIntent(.moveUp) ? nil : event
+                    return self.stepFromQuickLook(.moveUp) ? nil : event
                 case .moveDown where inPanel && quickLook.followsHighlight:
-                    return self.handleKeyIntent(.moveDown) ? nil : event
+                    return self.stepFromQuickLook(.moveDown) ? nil : event
                 default:
                     if inPanel { return event }
                 }
@@ -480,9 +484,10 @@ class StatusItemController: NSObject {
     private func handleKeyIntent(_ intent: CascadeModel.KeyIntent) -> Bool {
         switch model.handleKeyIntent(intent) {
         case .handled:
-            // Quick Look follows the highlight however a key moved it.
+            // Quick Look follows the highlight however a key moved it. Not
+            // onto a missing shortcut, which Space won't preview either.
             if QuickLookManager.shared.followsHighlight,
-               let item = model.focusedVisibleItem() {
+               let item = model.focusedVisibleItem(), item.exists {
                 QuickLookManager.shared.follow(item.url)
             }
             return true
@@ -492,6 +497,17 @@ class StatusItemController: NSObject {
         case .unhandled:
             return false
         }
+    }
+
+    /// ↑/↓ typed in the Quick Look panel step from the file it shows. On its
+    /// way to the panel the pointer moves the highlight without switching
+    /// the panel (only a resting pointer does), so the highlight alone can
+    /// be rows away from it.
+    private func stepFromQuickLook(_ intent: CascadeModel.KeyIntent) -> Bool {
+        if let url = QuickLookManager.shared.previewedURL {
+            model.focusQuickLookItem(url)
+        }
+        return handleKeyIntent(intent)
     }
 
     private func printableText(from event: NSEvent) -> String? {
@@ -746,7 +762,8 @@ extension StatusItemController: NSPopoverDelegate {
         // next app and came back on top with the keyboard the next time
         // Monarch opened, taking ⌘C and the other row keys. Not when
         // Monarch couldn't keep the front after opening it: closing both
-        // would make Quick Look vanish just after Space.
+        // would make Quick Look vanish just after Space. `openPopover`
+        // closes that one.
         if !keepQuickLookOnClose {
             QuickLookManager.shared.close()
         }

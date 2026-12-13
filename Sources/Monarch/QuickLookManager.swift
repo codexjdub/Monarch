@@ -56,6 +56,11 @@ final class QuickLookManager: NSObject, @preconcurrency QLPreviewPanelDataSource
         isOpen && previewURLs.count == 1
     }
 
+    /// The one item the panel shows while it follows the highlight.
+    var previewedURL: URL? {
+        followsHighlight ? previewURLs.first : nil
+    }
+
     /// Show the highlighted row in the open panel.
     func follow(_ url: URL) {
         guard followsHighlight, previewURLs != [url] else { return }

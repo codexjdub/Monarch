@@ -406,7 +406,9 @@ extension DraggableNSView /* Context Menu */ {
         // Folders too, as Space does: Quick Look shows them as Finder does.
         if includeQuickLook, urlsToAct.count > 1 || item.exists {
             let title = urlsToAct.count > 1 ? "Quick Look \(urlsToAct.count) Items" : "Quick Look"
-            menu.addItem(withTitle: title, action: #selector(showQuickLook), keyEquivalent: " ").target = self
+            // Plain Space: a menu item's key gets ⌘ unless told otherwise,
+            // and ⌘Space opens Spotlight.
+            addShortcutItem(to: menu, title: title, action: #selector(showQuickLook), key: " ", modifiers: [])
         }
 
         guard includeFinderAndAppActions, urlsToAct.count == 1 else { return }

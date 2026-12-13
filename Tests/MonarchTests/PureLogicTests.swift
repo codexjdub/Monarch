@@ -322,4 +322,30 @@ final class PureLogicTests: XCTestCase {
         XCTAssertEqual(action(125, arrow.union(.shift)), .passThrough)
         XCTAssertEqual(action(0), .passThrough, "a letter is the panel's")
     }
+
+    /// The Quick Look panel's ↑/↓ step from the file it shows. On its way to
+    /// the panel the pointer left the highlight on other rows, and the peek
+    /// holding the file closed, so ↓ previewed the next top-level shortcut.
+    func testQuickLookAnchor() {
+        let file = URL(fileURLWithPath: "/tmp/Alpha/report.txt")
+        let other = URL(fileURLWithPath: "/tmp/Alpha/old-file.txt")
+        let alpha = URL(fileURLWithPath: "/tmp/Alpha")
+        // Level 0 shows the file as a Frequent row too; level 1 is its peek.
+        let rows: [[(index: Int, url: URL)]] = [
+            [(0, alpha), (3, file)],
+            [(0, other), (2, file)],
+        ]
+        func anchor(_ focusLevel: Int, _ rows: [[(index: Int, url: URL)]]) -> CascadeModel.Focus? {
+            CascadeModel.quickLookAnchor(for: file, focusLevel: focusLevel, visibleRows: rows)
+        }
+        XCTAssertEqual(anchor(1, rows), CascadeModel.Focus(level: 1, index: 2),
+                       "the highlighted level wins, by item index, not visible position")
+        XCTAssertEqual(anchor(0, rows), CascadeModel.Focus(level: 0, index: 3),
+                       "Space on the Frequent row steps through level 0")
+        XCTAssertEqual(anchor(2, rows), CascadeModel.Focus(level: 1, index: 2),
+                       "a focus past the open levels falls back to the deepest one with the file")
+        XCTAssertEqual(anchor(1, [rows[0], [(0, other)]]), CascadeModel.Focus(level: 0, index: 3),
+                       "filtered out of the peek: found at level 0")
+        XCTAssertNil(anchor(0, [[(0, alpha)], [(0, other)]]), "gone everywhere: the highlight stays")
+    }
 }

@@ -975,6 +975,26 @@ def check_keyboard(d, c):
     c.ok("Space on a folder opens Quick Look on it, as Finder shows one (name, item count)",
          bool(shown) and shown.startswith("Alpha") and " items" in shown, str(shown))
     c.manual("a folder in Quick Look looks as it does in Finder (icon, name, item count)", "visual")
+    # Onto a missing shortcut (Gone, after Kinds): the panel stays on the
+    # row before it, as Space shows nothing there, and ↓ goes on past it.
+    for _ in range(5):
+        if (shown or "").startswith("Kinds"):
+            break
+        d.key(DOWN)
+        time.sleep(0.4)
+        shown = d.ql_shows()
+    if (shown or "").startswith("Kinds"):
+        d.key(DOWN)
+        time.sleep(0.5)
+        stayed = d.ql_shows()
+        d.key(DOWN)
+        time.sleep(0.5)
+        went_on = d.ql_shows()
+        c.ok("↓ onto a missing shortcut leaves the panel on the row before it",
+             (stayed or "").startswith("Kinds"), str(stayed))
+        c.ok("…and the next ↓ goes on past it", (went_on or "").startswith("OnVolume"), str(went_on))
+    else:
+        c.skip("↓ onto a missing shortcut leaves the panel on the row before it", f"couldn't reach Kinds: {shown}")
     # Another app: the popover closes, as it always did, and the panel
     # with it.
     try:
@@ -1015,11 +1035,26 @@ def check_keyboard(d, c):
     c.ok("sweeping across rows to the panel leaves it on report.txt", shown == "report.txt", str(shown))
     c.ok("…and the popover stays open", bool(d.popover()))
     peeks_left = len(d.peeks())
+    # ≥ 1: resting on report.txt also opened its own preview peek.
+    c.ok("…and the peek holding the previewed file", peeks_left >= 1, f"{peeks_left} peeks")
     d.click(x=panel[0] + panel[2] // 2, y=panel[1] + panel[3] // 2)
     time.sleep(0.8)
     c.ok("a click in the panel keeps the popover open", bool(d.popover()) and bool(d.ql_panel()),
          f"popover {bool(d.popover())}, panel {bool(d.ql_panel())}, peeks {peeks_left} → {len(d.peeks())}")
-    trace(f"QL: peeks after the pointer moved onto the panel: {peeks_left}")
+    # The panel's arrows step from report.txt, not from the rows the
+    # pointer crossed, nor from Alpha at the top level (before 2026-12-13
+    # the peek closed under the panel and ↑ previewed Alpha itself).
+    d.key(UP)
+    time.sleep(0.5)
+    shown = d.ql_shows()
+    alpha = os.listdir(p("Alpha"))
+    c.ok("↑ in the panel previews the row above report.txt, in Alpha's peek",
+         bool(shown) and shown != "report.txt" and shown.split(" ")[0] in alpha and len(d.peeks()) >= 1,
+         f"{shown}, {len(d.peeks())} peeks")
+    d.key(DOWN)
+    time.sleep(0.5)
+    shown = d.ql_shows()
+    c.ok("…and ↓ goes back to report.txt", shown == "report.txt", str(shown))
     d.close_all()
 
     # Pointer resting on a row.
@@ -1467,6 +1502,12 @@ def check_row_keys(d, c):
         m = items.get(title)
         c.ok(f"menu: {title} shows its key", bool(m) and (m.get("cmdChar") or m.get("cmdKey") is not None)
              and (char is None or m.get("cmdChar") == char), str(m and {k: m.get(k) for k in ("cmdChar", "cmdKey", "cmdMods")}))
+    # Plain Space. It read ⌘Space, which opens Spotlight. AX reports
+    # "no ⌘" as bit 8 of the modifiers.
+    m = items.get("Quick Look")
+    c.ok("menu: Quick Look shows plain Space, not ⌘Space",
+         bool(m) and isinstance(m.get("cmdMods"), int) and bool(m["cmdMods"] & 8),
+         str(m and {k: m.get(k) for k in ("cmdChar", "cmdKey", "cmdMods")}))
     if "Copy Name" in items:
         d.h("press", target={"text": "Copy Name", "role": "AXMenuItem"})
         c.ok("Copy Name shows \"Copied name\"", d.wait("Copied name", timeout=1.0) is not None)
