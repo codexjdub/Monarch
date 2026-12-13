@@ -801,6 +801,7 @@ struct LevelListBody: View {
             selectionState: selectionState,
             isFocused: isActive,
             isOnPath: isPath,
+            matchText: model.filterText[level] ?? "",
             onHover: { model.mouseHover(level: level, index: idx) },
             parentFolder: state.source,
             onSpringLoad: item.isDirectory

@@ -7,11 +7,25 @@ import AppKit
 // subtitle, selection/focus/path highlight, and missing-shortcut styling.
 // The NSView wrapper in DraggableFileRow hosts this view for behavior.
 
+/// Where a filter matched a name, so the row can bold that part. Mirrors
+/// `CascadeModel.itemMatchesFilter`: trimmed, case-insensitive, anywhere in
+/// the name. A row that matched only on its real name (an aliased shortcut)
+/// gets no bold, since the real name isn't what it shows.
+enum FilterMatch {
+    static func range(of filter: String, in name: String) -> Range<String.Index>? {
+        let trimmed = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return name.range(of: trimmed, options: .caseInsensitive, locale: .current)
+    }
+}
+
 struct FileRowContent: View {
     let item: FileItem
     @ObservedObject var selectionState: SelectionState
     let isFocused: Bool
     let isOnPath: Bool
+    /// The level's filter text; the part of the name it matched is bold.
+    var matchText: String = ""
 
     @AppStorage(UDKey.rowDensity) private var densityRaw: String = RowDensity.medium.rawValue
     private var density: RowDensity { RowDensity(rawValue: densityRaw) ?? .medium }
@@ -32,7 +46,7 @@ struct FileRowContent: View {
                 .opacity(item.exists ? 1.0 : 0.45)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.displayName)
+                nameText
                     .font(.system(size: density.fontSize))
                     .strikethrough(!item.exists, color: .secondary)
                     .foregroundStyle(item.exists ? .primary : .secondary)
@@ -69,6 +83,14 @@ struct FileRowContent: View {
         .padding(.vertical, 5)
         .background(highlightColor)
         .contentShape(Rectangle())
+    }
+
+    private var nameText: Text {
+        let name = item.displayName
+        guard let match = FilterMatch.range(of: matchText, in: name) else { return Text(name) }
+        return Text(name[..<match.lowerBound])
+            + Text(name[match]).bold()
+            + Text(name[match.upperBound...])
     }
 
     @ViewBuilder

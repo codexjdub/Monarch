@@ -781,6 +781,7 @@ struct DraggableFileRow: NSViewRepresentable {
     @ObservedObject var selectionState: SelectionState
     var isFocused: Bool = false
     var isOnPath: Bool = false
+    var matchText: String = ""
     var onHover: (() -> Void)? = nil
     var parentFolder: URL? = nil
     var onSpringLoad: (() -> Void)? = nil
@@ -854,7 +855,8 @@ struct DraggableFileRow: NSViewRepresentable {
             item: item,
             selectionState: selectionState,
             isFocused: isFocused,
-            isOnPath: isOnPath
+            isOnPath: isOnPath,
+            matchText: matchText
         )
     }
 }
