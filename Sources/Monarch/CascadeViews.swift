@@ -624,9 +624,13 @@ struct LevelListBody: View {
     @ViewBuilder private var selectionFooterView: some View {
         Divider()
         HStack(spacing: 8) {
-            Text("\(selectionCount) selected")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+            if let notice = levelNotice {
+                footerNoticeView(notice)
+            } else {
+                Text("\(selectionCount) selected")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             Button("Clear Selection") {
                 selectionState.clear()
@@ -668,9 +672,13 @@ struct LevelListBody: View {
         Divider()
         HStack(spacing: 0) {
             Spacer()
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+            if let notice = levelNotice {
+                footerNoticeView(notice)
+            } else {
+                Text(label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
             Spacer()
             if let onBegan = onResizeBegan, let onDrag = onResizeDrag, let onEnded = onResizeEnded {
                 ResizeGripSwiftUI(onBegan: onBegan, onChanged: onDrag, onEnded: onEnded)
@@ -679,6 +687,25 @@ struct LevelListBody: View {
         }
         .padding(.vertical, 4)
         .background(Color.clear)
+    }
+
+    /// This list's footer notice, if the current one belongs to it.
+    private var levelNotice: CascadeModel.FooterNotice? {
+        guard let notice = model.footerNotice, notice.level == level else { return nil }
+        return notice
+    }
+
+    /// A brief confirmation ("Copied report.pdf") in place of the footer's text.
+    private func footerNoticeView(_ notice: CascadeModel.FooterNotice) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 9, weight: .semibold))
+            Text(notice.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
     }
 
     private static let byteFormatter: ByteCountFormatter = {

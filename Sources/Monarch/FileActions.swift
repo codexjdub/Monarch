@@ -8,11 +8,17 @@ import AppKit
 
 @MainActor
 enum FileActions {
+    /// Called after `copy` or `copyPaths` fills the pasteboard, with the URLs
+    /// and whether paths were copied. The model shows the footer's "Copied"
+    /// confirmation from it.
+    static var onCopied: (@MainActor (_ urls: [URL], _ paths: Bool) -> Void)?
+
     static func copy(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects(urls.map { $0 as NSURL })
+        onCopied?(urls, false)
     }
 
     /// Newline-separated, so a multi-selection pastes one path per line.
@@ -20,6 +26,7 @@ enum FileActions {
         guard !urls.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(urls.map(\.path).joined(separator: "\n"), forType: .string)
+        onCopied?(urls, true)
     }
 
     static func showInFinder(_ url: URL) {

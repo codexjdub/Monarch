@@ -93,6 +93,24 @@ extension CascadeModel {
         var contentCount: Int { frames.count }
     }
 
+    /// A brief confirmation a list's footer shows in place of its counts,
+    /// such as "Copied report.pdf". `id` keeps each notice distinct, so an
+    /// older notice's timer can't clear a newer one.
+    struct FooterNotice: Equatable {
+        let level: Int
+        let text: String
+        let id = UUID()
+
+        static func copiedText(firstName: String, count: Int, paths: Bool) -> String {
+            switch (paths, count) {
+            case (false, 1): return "Copied \(firstName)"
+            case (false, _): return "Copied \(count) items"
+            case (true, 1):  return "Copied path"
+            case (true, _):  return "Copied \(count) paths"
+            }
+        }
+    }
+
     /// A named section in a folder level. Indices refer to the flat `items` array.
     struct Section: Hashable {
         let title: String
