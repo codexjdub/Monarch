@@ -85,17 +85,17 @@ enum FileActions {
     }
 
     /// Moves `urls` to the Trash and reports a failure in an alert.
-    /// `onSuccess` runs only once the move has landed — removing a root
-    /// shortcut any earlier would drop it even when its target couldn't be
-    /// trashed.
-    static func moveToTrash(_ urls: [URL], onSuccess: (@MainActor @Sendable () -> Void)? = nil) {
+    /// `onMoved` runs once the move has landed, with the items that reached
+    /// the Trash, also when some didn't — removing a root shortcut any
+    /// earlier would drop it even when its target couldn't be trashed.
+    static func moveToTrash(_ urls: [URL], onMoved: (@MainActor @Sendable (Set<URL>) -> Void)? = nil) {
         guard !urls.isEmpty else { return }
-        NSWorkspace.shared.recycle(urls) { _, error in
+        NSWorkspace.shared.recycle(urls) { moved, error in
+            let movedURLs = Set(moved.keys)
             DispatchQueue.main.async {
+                if !movedURLs.isEmpty { onMoved?(movedURLs) }
                 if let error {
                     showError(title: "Couldn't Move to Trash", error: error)
-                } else {
-                    onSuccess?()
                 }
             }
         }

@@ -196,7 +196,7 @@ final class CascadeModel: ObservableObject {
 
     // MARK: - Search
 
-    enum KeyIntent {
+    enum KeyIntent: Equatable {
         case moveUp
         case moveDown
         case moveLeft
@@ -428,30 +428,55 @@ final class CascadeModel: ObservableObject {
             return .handled
         case .trashFocused:
             guard let targets = keyboardActionTargets(), targets.item.exists else { return .handled }
-            if targets.urls.count == 1, focus.level == 0, targets.item.role == .rootShortcut {
-                // Same rule as the context menu: trashing a shortcut's target
-                // also removes the shortcut, once the move has landed.
-                let url = targets.item.url
-                FileActions.moveToTrash(targets.urls) { [weak self] in self?.onRemoveRoot?(url) }
-            } else {
-                FileActions.moveToTrash(targets.urls)
-            }
+            moveToTrash(targets.urls, fromLevel: focus.level)
             return .handled
         }
+    }
+
+    private func keyboardActionTargets() -> (item: FileItem, urls: [URL])? {
+        guard let item = focusedVisibleItem() else { return nil }
+        let urls = Self.actionTargets(highlighted: item.url,
+                                      selected: selectedURLsByLevel[focus.level] ?? [],
+                                      visible: visibleURLs(forLevel: focus.level))
+        return (item, urls)
     }
 
     /// What a keyboard shortcut on the highlighted row acts on. Same rule as
     /// the context menu: the multi-selection when the highlighted row is part
     /// of it, otherwise just that row. A selection elsewhere in the list is
-    /// left alone — ⌘⌫ must never trash rows the highlight isn't on.
-    private func keyboardActionTargets() -> (item: FileItem, urls: [URL])? {
-        guard let item = focusedVisibleItem() else { return nil }
-        if let selected = selectedURLsByLevel[focus.level],
-           selected.count > 1, selected.contains(item.url) {
-            let ordered = selected.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-            return (item, ordered)
+    /// left alone — ⌘⌫ must never trash rows the highlight isn't on — and so
+    /// are selected rows a filter hides (the view also drops those from the
+    /// selection): ⌘⌫ used to trash them too.
+    nonisolated static func actionTargets(highlighted: URL, selected: Set<URL>,
+                                          visible: Set<URL>) -> [URL] {
+        let shown = selected.intersection(visible)
+        guard shown.count > 1, shown.contains(highlighted) else { return [highlighted] }
+        return shown.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    func visibleURLs(forLevel level: Int) -> Set<URL> {
+        guard levels.indices.contains(level) else { return [] }
+        let items = levels[level].items
+        return Set(visibleIndices(forLevel: level).map { items[$0].url })
+    }
+
+    /// Moves items to the Trash, from ⌘⌫ and the row menu. Trashing a
+    /// top-level shortcut's target also removes the shortcut once the move
+    /// lands: every one in a multi-selection, where only a single item used
+    /// to (the rest stayed as broken rows, and after a relaunch a bookmark
+    /// could follow its item into the Trash).
+    func moveToTrash(_ urls: [URL], fromLevel level: Int) {
+        let roots = level == 0 && levels.indices.contains(0)
+            ? Self.rootShortcutURLs(among: urls, in: levels[0].items)
+            : []
+        FileActions.moveToTrash(urls) { [weak self] moved in
+            for url in roots where moved.contains(url) { self?.onRemoveRoot?(url) }
         }
-        return (item, [item.url])
+    }
+
+    nonisolated static func rootShortcutURLs(among urls: [URL], in items: [FileItem]) -> [URL] {
+        let wanted = Set(urls)
+        return items.filter { $0.role == .rootShortcut && wanted.contains($0.url) }.map(\.url)
     }
 
     func focusedVisibleItem() -> FileItem? {

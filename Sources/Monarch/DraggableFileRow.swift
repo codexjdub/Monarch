@@ -21,6 +21,9 @@ class DraggableNSView: NSView, NSDraggingSource {
     var selectionState: SelectionState?
     var parentFolder: URL?
     var removeFromRootHandler: (() -> Void)?
+    /// The menu's Move to Trash (`CascadeModel.moveToTrash`, which also
+    /// removes trashed shortcuts).
+    var trashHandler: (([URL]) -> Void)?
     var replaceRootHandler: ((URL, URL) -> Void)?
     var updateRootDisplayNameHandler: ((URL, String?) -> Void)?
     var editShortcutsHandler: (() -> Void)?
@@ -675,15 +678,11 @@ extension DraggableNSView /* Actions */ {
     @objc private func moveToTrash() {
         let urls = currentActionURLs()
         guard !urls.isEmpty else { return }
-        if urls.count == 1,
-           fileItem?.role == .rootShortcut,
-           removeFromRootHandler != nil {
-            // Trashing a shortcut's target also removes the shortcut, so
-            // Monarch doesn't leave itself a broken row.
-            FileActions.moveToTrash(urls) { [weak self] in self?.removeFromRootHandler?() }
-            return
+        if let trashHandler {
+            trashHandler(urls)
+        } else {
+            FileActions.moveToTrash(urls)
         }
-        FileActions.moveToTrash(urls)
     }
 
     @objc private func renameAction() {
@@ -797,6 +796,7 @@ struct DraggableFileRow: NSViewRepresentable {
     var parentFolder: URL? = nil
     var onSpringLoad: (() -> Void)? = nil
     var removeFromRootHandler: (() -> Void)? = nil
+    var trashHandler: (([URL]) -> Void)? = nil
     var replaceRootHandler: ((URL, URL) -> Void)? = nil
     var updateRootDisplayNameHandler: ((URL, String?) -> Void)? = nil
     var editShortcutsHandler: (() -> Void)? = nil
@@ -812,6 +812,7 @@ struct DraggableFileRow: NSViewRepresentable {
         view.parentFolder = parentFolder
         view.onSpringLoad = onSpringLoad
         view.removeFromRootHandler = removeFromRootHandler
+        view.trashHandler = trashHandler
         view.replaceRootHandler = replaceRootHandler
         view.updateRootDisplayNameHandler = updateRootDisplayNameHandler
         view.editShortcutsHandler = editShortcutsHandler
@@ -845,6 +846,7 @@ struct DraggableFileRow: NSViewRepresentable {
         nsView.parentFolder = parentFolder
         nsView.onSpringLoad = onSpringLoad
         nsView.removeFromRootHandler = removeFromRootHandler
+        nsView.trashHandler = trashHandler
         nsView.replaceRootHandler = replaceRootHandler
         nsView.updateRootDisplayNameHandler = updateRootDisplayNameHandler
         nsView.editShortcutsHandler = editShortcutsHandler

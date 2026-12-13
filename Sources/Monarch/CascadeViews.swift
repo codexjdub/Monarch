@@ -532,6 +532,13 @@ struct LevelListBody: View {
         .onChange(of: model.clearSelectionVersion) { _ in
             selectionState.clear()
         }
+        .onChange(of: model.filterText[level]) { _ in
+            // A filter drops the rows it hides from the selection, so the
+            // footer's count, the context menu and ⌘C / ⌘⌫ all act on rows
+            // you can see. ⌘⌫ used to trash hidden selected rows too.
+            let kept = selectionState.selectedURLs.intersection(model.visibleURLs(forLevel: level))
+            if kept != selectionState.selectedURLs { selectionState.selectedURLs = kept }
+        }
         .onDisappear {
             model.setSelectedURLs([], forLevel: level)
         }
@@ -837,6 +844,7 @@ struct LevelListBody: View {
             removeFromRootHandler: level == 0 && item.role == .rootShortcut
                 ? { model.onRemoveRoot?(item.url) }
                 : nil,
+            trashHandler: { urls in model.moveToTrash(urls, fromLevel: level) },
             replaceRootHandler: level == 0 && item.role == .rootShortcut
                 ? { oldURL, newURL in model.replaceRootShortcut(oldURL: oldURL, newURL: newURL) }
                 : nil,

@@ -373,4 +373,53 @@ final class PureLogicTests: XCTestCase {
         XCTAssertTrue(allows(quickLook: true, active: false), "another app, after the settle time")
         XCTAssertTrue(allows(purpose: true, quickLook: true), "Monarch's own close with the panel up")
     }
+
+    /// ⌘⌫ with a filter being typed clears it and never trashes. With the
+    /// caret still in the header field after → into a peek, it trashed the
+    /// peek's highlighted row.
+    func testCommandDeleteIntent() {
+        func intent(field: Bool, level: Int, filter: Bool) -> CascadeModel.KeyIntent? {
+            StatusItemController.commandDeleteIntent(headerFieldActive: field, level: level,
+                                                     levelFilterOpen: filter)
+        }
+        XCTAssertNil(intent(field: true, level: 0, filter: true), "the header field deletes its text")
+        XCTAssertNil(intent(field: true, level: 1, filter: false),
+                     "caret in the header, highlight in a peek: still the field's")
+        XCTAssertEqual(intent(field: true, level: 1, filter: true), .clearSearchText,
+                       "the peek's own filter, where typing goes, comes first")
+        XCTAssertEqual(intent(field: false, level: 1, filter: true), .clearSearchText)
+        XCTAssertEqual(intent(field: false, level: 1, filter: false), .trashFocused)
+        XCTAssertEqual(intent(field: false, level: 0, filter: false), .trashFocused)
+    }
+
+    /// Keyboard actions act on the selection only where the highlight is in
+    /// it, and only on rows on screen: ⌘⌫ trashed selected rows a filter hid.
+    func testActionTargets() {
+        let a = URL(fileURLWithPath: "/tmp/f/a.txt")
+        let b = URL(fileURLWithPath: "/tmp/f/b.txt")
+        let c = URL(fileURLWithPath: "/tmp/f/c.txt")
+        func targets(_ highlighted: URL, _ selected: Set<URL>, _ visible: Set<URL>) -> [URL] {
+            CascadeModel.actionTargets(highlighted: highlighted, selected: selected, visible: visible)
+        }
+        XCTAssertEqual(targets(a, [], [a, b, c]), [a], "no selection: the highlighted row")
+        XCTAssertEqual(targets(c, [a, b], [a, b, c]), [c], "a selection elsewhere is left alone")
+        XCTAssertEqual(targets(b, [c, a, b], [a, b, c]), [a, b, c], "the selection, in name order")
+        XCTAssertEqual(targets(a, [a, b, c], [a]), [a], "a filter showing only a: just a")
+        XCTAssertEqual(targets(a, [a, b, c], [a, c]), [a, c], "hidden b is left out")
+    }
+
+    /// Trashing top-level shortcuts removes every one of them, not only a
+    /// single item: the rest stayed as broken rows.
+    func testRootShortcutURLs() {
+        let one = URL(fileURLWithPath: "/tmp/One")
+        let two = URL(fileURLWithPath: "/tmp/Two")
+        let recent = URL(fileURLWithPath: "/tmp/Other/recent.txt")
+        let items = [FileItem(url: one, role: .rootShortcut),
+                     FileItem(url: two, role: .rootShortcut),
+                     FileItem(url: recent)]
+        XCTAssertEqual(CascadeModel.rootShortcutURLs(among: [one, two, recent], in: items), [one, two])
+        XCTAssertEqual(CascadeModel.rootShortcutURLs(among: [recent], in: items), [],
+                       "a Frequent row is no shortcut")
+        XCTAssertEqual(CascadeModel.rootShortcutURLs(among: [two], in: items), [two])
+    }
 }

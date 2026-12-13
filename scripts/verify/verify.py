@@ -1546,6 +1546,21 @@ def check_row_keys(d, c):
     d.key(KEY_C, "cmd")
     c.ok("⌘C on three selected rows shows \"Copied 3 items\"", d.wait("Copied 3 items", timeout=1.0) is not None)
     d.key(ESC)
+    # A filter drops the selected rows it hides, so the footer and the keys
+    # act only on rows on screen (⌘⌫ trashed hidden ones, found 2026-12-13).
+    d.wait(text="Copied ", contains=True, gone=True, timeout=2.0)
+    d.click("alpha-one.txt", within=a, mods=["cmd"])
+    d.click("report.txt", within=a, mods=["cmd"])
+    d.move("report.txt", within=a)
+    d.type("rep")
+    time.sleep(0.5)
+    c.ok("a filter hiding a selected row drops it from the selection (\"1 selected\")",
+         d.find("1 selected") is not None,
+         str([e.get("value") or e.get("title") for e in d.find_all(text=" selected", contains=True)]))
+    d.key(KEY_C, "cmd")
+    c.ok("…and ⌘C copies only the row on screen", d.wait("Copied report.txt", timeout=1.0) is not None)
+    d.key(ESC)
+    d.key(ESC)
 
     # ⌘⌫ on a throwaway file.
     d.close_all()
@@ -1578,6 +1593,23 @@ def check_row_keys(d, c):
     c.ok("in the header filter, ⌘⌫ deletes its text", field is not None and not field.get("value"),
          str(field and field.get("value")))
     c.ok("…and trashes nothing", os.path.exists(p("Alpha")))
+    # The caret stays in the header field after → into a peek. ⌘⌫ there
+    # trashed the peek's highlighted row (found 2026-12-13).
+    d.close_all()
+    d.open_popover()
+    d.park()
+    d.type("kin")
+    time.sleep(0.3)
+    kinds_before = sorted(os.listdir(p("Kinds")))
+    d.key(RIGHT)
+    time.sleep(0.7)
+    d.key(DELETE, "cmd")
+    time.sleep(1.0)
+    field = d.find(role="AXTextField")
+    c.ok("after → into a peek, ⌘⌫ still clears the header filter", field is not None and not field.get("value"),
+         str(field and field.get("value")))
+    c.ok("…and trashes nothing in the peek", sorted(os.listdir(p("Kinds"))) == kinds_before,
+         str(set(kinds_before) - set(os.listdir(p("Kinds")))))
     d.close_all()
     d.open_popover()
     _, apeek = d.hover_row("Alpha", within=d.popover()["frame"])
@@ -1592,6 +1624,8 @@ def check_row_keys(d, c):
     c.ok("…and the file stays", os.path.exists(p("Alpha", "alpha-one.txt")))
     d.close_all()
     c.manual("pasting ⌘C'd files into a Finder window", "the clipboard check above covers what's copied")
+    c.manual("⌘⌫ on two selected top-level shortcuts (throwaway folders) removes both rows, none left greyed",
+             "trashing shortcut folders here would shift the rows other checks count on")
 
 
 @check(13, "Sort menu and cursors")

@@ -458,7 +458,9 @@ class StatusItemController: NSObject {
         let level = model.focus.level
         // ⌘C and ⌘⌫ are text-editing keys too. While the header's filter
         // field is being edited they belong to it: copy the selected text,
-        // delete to the start of the line.
+        // delete to the start of the line. ⌘C only with the highlight at the
+        // top level (in a peek it copies the highlighted row, which does no
+        // harm); ⌘⌫ wherever the highlight is (`commandDeleteIntent`).
         let editingRootFilter = popoverTextFieldActive && level == 0
 
         switch event.keyCode {
@@ -471,16 +473,29 @@ class StatusItemController: NSObject {
         case 34 where modifiers == .command:                    // I
             return .getInfoFocused
         case 51 where modifiers == .command:                    // Delete
-            if editingRootFilter { return nil }
-            // A peek's filter is typed through this monitor rather than a
-            // text field, so ⌘⌫ there gets the same "delete it all" a text
-            // field gives it. Someone clearing a filter out of habit must
-            // never send the highlighted file to the Trash instead.
-            if model.searchVisible[level] == true { return .clearSearchText }
-            return .trashFocused
+            return StatusItemController.commandDeleteIntent(
+                headerFieldActive: popoverTextFieldActive, level: level,
+                levelFilterOpen: model.searchVisible[level] == true)
         default:
             return nil
         }
+    }
+
+    /// ⌘⌫. A filter being typed takes it, as "delete it all", never the
+    /// Trash: someone clearing a filter out of habit must not lose the
+    /// highlighted file. `nil` hands it to the header field, which deletes
+    /// its text. A peek's filter is typed through the key monitor, not a
+    /// field, so it gets `.clearSearchText`, and it comes first: it's where
+    /// typing goes. The header field keeps the caret after → moves the
+    /// highlight into a peek; it gets ⌘⌫ there too, though plain keys go to
+    /// the peek (`shouldSuppressStalePopoverTextInput`): its filter is the
+    /// one on screen with a caret. That case used to trash the peek's row.
+    nonisolated static func commandDeleteIntent(headerFieldActive: Bool, level: Int,
+                                                levelFilterOpen: Bool) -> CascadeModel.KeyIntent? {
+        if headerFieldActive, level == 0 { return nil }
+        if levelFilterOpen { return .clearSearchText }
+        if headerFieldActive { return nil }
+        return .trashFocused
     }
 
     private func handleKeyIntent(_ intent: CascadeModel.KeyIntent) -> Bool {
