@@ -40,6 +40,29 @@ final class RowTextTests: XCTestCase {
         }
     }
 
+    // MARK: - DayFormatter
+
+    private func timeString(_ date: Date) -> String {
+        DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .short)
+    }
+
+    func testTodayShowsTheTimeOnlyWhenAsked() throws {
+        let noon = try XCTUnwrap(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
+        XCTAssertEqual(DayFormatter.string(for: noon), "Today")
+        XCTAssertEqual(DayFormatter.string(for: noon, timeToday: true), "Today, \(timeString(noon))")
+        XCTAssertEqual(DayFormatter.string(for: noon, midSentence: true, timeToday: true),
+                       "today, \(timeString(noon))")
+    }
+
+    func testOlderDatesNeverShowATime() throws {
+        let noon = try XCTUnwrap(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: noon))
+        let lastMonth = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -30, to: noon))
+        XCTAssertEqual(DayFormatter.string(for: yesterday, timeToday: true), "Yesterday")
+        XCTAssertEqual(DayFormatter.string(for: lastMonth, timeToday: true),
+                       DayFormatter.string(for: lastMonth))
+    }
+
     // MARK: - FooterNotice
 
     func testCopiedTextSaysWhatWasCopied() {

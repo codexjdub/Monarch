@@ -151,12 +151,25 @@ extension NSImage {
 enum DayFormatter {
     /// - Parameter midSentence: lowercases the relative words for use inside
     ///   a phrase ("Modified today"); dates are unaffected.
-    static func string(for date: Date, midSentence: Bool = false) -> String {
+    /// - Parameter timeToday: adds the time to today's dates ("Today, 10:42 AM"),
+    ///   in the Mac's 12/24-hour setting. Row subtitles use it: among files
+    ///   changed today, the time is what tells them apart.
+    static func string(for date: Date, midSentence: Bool = false, timeToday: Bool = false) -> String {
         let calendar = Calendar.current
-        if calendar.isDateInToday(date) { return midSentence ? "today" : "Today" }
+        if calendar.isDateInToday(date) {
+            let today = midSentence ? "today" : "Today"
+            return timeToday ? "\(today), \(shortTime.string(from: date))" : today
+        }
         if calendar.isDateInYesterday(date) { return midSentence ? "yesterday" : "Yesterday" }
         return mediumDate.string(from: date)
     }
+
+    private static let shortTime: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
 
     private static let mediumDate: DateFormatter = {
         let formatter = DateFormatter()

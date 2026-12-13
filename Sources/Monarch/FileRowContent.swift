@@ -115,7 +115,7 @@ struct FileRowContent: View {
             let parts: [String?] = item.isDirectory
                 ? []
                 : [item.fileSize,
-                   item.contentModifiedAt.map { DayFormatter.string(for: $0) },
+                   item.contentModifiedAt.map { DayFormatter.string(for: $0, timeToday: true) },
                    item.imageDimensions]
             let subtitle = parts.compactMap { $0 }.joined(separator: "  ·  ")
             if !subtitle.isEmpty {
